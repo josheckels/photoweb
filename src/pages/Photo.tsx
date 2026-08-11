@@ -258,8 +258,10 @@ function PhotoDetailInner() {
     if (!currentPhoto) return
     try {
       const url = getOriginalS3ImageUrl(currentPhoto);
-      // Fetch as a Blob so we can force a browser download
-      const res = await fetch(url, { credentials: 'omit' });
+      // Fetch as a Blob so we can force a browser download. Credentials are included because the
+      // image now comes from our own server, which needs the pw_unlock cookie to decide whether this
+      // visitor may have it.
+      const res = await fetch(url, { credentials: 'include' });
       if (!res.ok) {
         throw new Error(`Failed to download (${res.status})`);
       }
