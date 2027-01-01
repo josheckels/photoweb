@@ -242,10 +242,10 @@ unzip awscliv2.zip && sudo ./aws/install
 
 Carried over from the end of the old notes, and still true:
 
-1. **Rebuild the SPA against `/img/**` and redeploy.** In `ReactPhoto`: `utils/urlHelpers.ts` — the
+1. **Rebuild the SPA against `/img/**` and redeploy.** In `frontend/`: `utils/urlHelpers.ts` — the
    two base URLs become `/img/r/` and `/img/o/`, and both originals paths gain the photo id;
-   `src/pages/Photo.tsx` — the download fetch needs `credentials: 'include'`. Then `npm run build`,
-   copy `dist/*` into `src/main/resources/static/`, and redeploy the jar.
+   `src/pages/Photo.tsx` — the download fetch needs `credentials: 'include'`. Then
+   `mvn package`, which builds the SPA into the jar, and redeploy it.
 
 2. **Remove public-read from `photo.jeckels.com` and `resized.jeckels.com`.** Do this **last** —
    until then both paths work, and afterwards only `/img/**` does. Check first that no DNS record

@@ -5,8 +5,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Build and Run
 
 ```bash
-# Build
+# Build, frontend included
 mvn package
+
+# Build only the Java. After a clean, the result has no website in it, so never deploy one
+mvn package -DskipFrontend
 
 # Run (dev, uses application.properties)
 mvn spring-boot:run
@@ -20,6 +23,9 @@ mvn spring-boot:run -Dspring-boot.run.arguments="--photoweb.admin.enabled=true"
 
 The main class is `com.stampysoft.photoGallery.admin.PhotoGalleryApp`. There are no automated tests.
 
+For frontend work, run the server and then `npm run dev` in `frontend/`, which serves the SPA on port 3000 with live
+reload against the API on 8080. Stop it before running a full `mvn package`, which reinstalls `node_modules`.
+
 ## Architecture Overview
 
 This is a Spring Boot 4.2.1 photo gallery application with two distinct subsystems:
@@ -27,7 +33,12 @@ This is a Spring Boot 4.2.1 photo gallery application with two distinct subsyste
 ### Web Server (REST API + SPA)
 - REST controllers in `com.stampysoft.photoGallery.controller` serve JSON at `/api/*`
 - `SpaController` forwards client-side routes (`/`, `/category/**`, `/categories`, `/photo`) to `index.html`
-- The frontend is a **pre-built React SPA** in `src/main/resources/static/assets/` — the frontend source is not in this repo
+- The frontend is a React SPA in `frontend/` (Vite, TypeScript). `frontend-maven-plugin` builds it into
+  `target/classes/static` during `generate-resources`, with a Node that Maven downloads. The built files aren't committed
+- **Vite empties `target/classes/static` on every build**, so static files such as `robots.txt` belong in
+  `frontend/public`, never `src/main/resources/static`
+- **IntelliJ's own build doesn't run Maven plugins.** After *Rebuild Project*, port 8080 serves no SPA until Maven's
+  `generate-resources` has run
 - `AbstractController` builds a `Visibility` per request from the HTTP session — it is never settable from a
   request parameter. See `PRIVACY.md`.
 

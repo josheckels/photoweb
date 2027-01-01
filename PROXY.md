@@ -22,7 +22,7 @@ and a URL nobody was given is a 404 rather than a photograph.
 | Denied and missing | Both 404. The endpoint never confirms that a photo exists, matching `getPhoto`'s existing null → 404. |
 | Old bucket URLs | Break. Nothing else reads those buckets — the Android app is gone, the JSPs are deleted, and `CategoryRssController` emits no image URLs. |
 | Dev machine | Same endpoint, reads the local resized/originals directories instead of S3. No AWS round trip on the laptop. |
-| Frontend | Two functions in `ReactPhoto/utils/urlHelpers.ts` and one `fetch` in `Photo.tsx`. |
+| Frontend | Two functions in `frontend/utils/urlHelpers.ts` and one `fetch` in `Photo.tsx`. |
 
 ## URL shape
 
@@ -199,8 +199,8 @@ have to share a principal.
 | `controller/ImageController.java` (new) | `/img/r/**` and `/img/o/**`; the rule above; local-file or presigned-redirect by config. |
 | `PhotoOperations` | Expose the two id queries behind one cached `restrictedPhotoIds()`. `getOptOutHiddenPhotoIds()` is private today; the private-photo half is a new `select p.photoId from Photo p where p._private = true`. |
 | `config/CorsConfig.java` | Currently maps `/api/**` only. The dev SPA on `:3000` fetching a download from `:8080` needs `/img/**` added; `<img src>` does not, but the download path does. |
-| `ReactPhoto/utils/urlHelpers.ts:62-79` | `getS3ImageUrl` and `getOriginalS3ImageUrl` point at `/img/r/…` and `/img/o/{id}/…` instead of the two hardcoded S3 hosts. Same `RESIZED_REGEX` branch. |
-| `ReactPhoto/src/pages/Photo.tsx:262` | `credentials: 'omit'` → `'include'`. Better still, drop the blob dance for a plain `<a href>` and let the endpoint set `Content-Disposition: attachment`. |
+| `frontend/utils/urlHelpers.ts:62-79` | `getS3ImageUrl` and `getOriginalS3ImageUrl` point at `/img/r/…` and `/img/o/{id}/…` instead of the two hardcoded S3 hosts. Same `RESIZED_REGEX` branch. |
+| `frontend/src/pages/Photo.tsx:262` | `credentials: 'omit'` → `'include'`. Better still, drop the blob dance for a plain `<a href>` and let the endpoint set `Content-Disposition: attachment`. |
 | S3 | Remove public-read from `photo.jeckels.com` and `resized.jeckels.com`. Presigned URLs work against a private bucket; nothing else has to change. |
 | `src/config.properties` | Nothing new — `S3Region`, `S3OriginalsBucket`, `S3ResizedBucket`, `S3KeyPrefix`, `PhotosDirectory` and `ResizedDirectory` all already exist. |
 | `application-prod.properties` | `photoweb.image.source=s3`. This is also the moment to stop it being byte-identical to the dev file. |
@@ -254,8 +254,7 @@ public, so every old URL still works and a hidden photo is still reachable by gu
 1. **Build and deploy the app change**, with `photoweb.image.source=s3` in the prod profile.
 2. **Put S3 credentials on the LightSail box** — no instance role exists to fall back on. Verify by
    hitting `/img/r/<some public photo>` before step 4.
-3. **Rebuild and copy the SPA**: `npm run build` in `ReactPhoto`, then `dist/*` into
-   `src/main/resources/static/`. Until this lands, the deployed bundle still points at the buckets.
+3. **Rebuild the SPA**: `mvn package` builds it into the jar. Until this lands, the deployed bundle still points at the buckets.
 4. **Remove public-read from both buckets.** Do this last: between steps 3 and 4 both paths work, and
    after step 4 only the new one does. This is the irreversible-feeling step, and it is also the only
    one that actually closes the hole.

@@ -40,6 +40,10 @@
         <javacpp.version>1.5.13</javacpp.version>
         <!-- The platform whose OpenCV natives get bundled. Change to linux-x86_64 to build for the server. -->
         <opencv.native.classifier>macosx-arm64</opencv.native.classifier>
+        <!-- What builds the frontend. Maven downloads it, so the machine needs no Node of its own. -->
+        <node.version>v26.15.1</node.version>
+        <!-- -DskipFrontend for a quicker build of only the Java. After a clean, that jar has no website in it. -->
+        <skipFrontend>false</skipFrontend>
     </properties>
 
     <dependencies>
@@ -172,6 +176,45 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!-- Builds frontend/ into target/classes/static. Early enough that spring-boot:run gets it too. Vite empties
+                 that directory each time, so nothing else may put files there: static files go in frontend/public. -->
+            <plugin>
+                <groupId>com.github.eirslett</groupId>
+                <artifactId>frontend-maven-plugin</artifactId>
+                <version>2.0.2</version>
+                <configuration>
+                    <workingDirectory>frontend</workingDirectory>
+                    <installDirectory>${project.build.directory}</installDirectory>
+                    <skip>${skipFrontend}</skip>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>install-node</id>
+                        <phase>generate-resources</phase>
+                        <goals><goal>install-node-and-npm</goal></goals>
+                        <configuration>
+                            <nodeVersion>${node.version}</nodeVersion>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>npm-ci</id>
+                        <phase>generate-resources</phase>
+                        <goals><goal>npm</goal></goals>
+                        <configuration>
+                            <arguments>ci --no-audit --no-fund</arguments>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>build-frontend</id>
+                        <phase>generate-resources</phase>
+                        <goals><goal>npm</goal></goals>
+                        <configuration>
+                            <!-- Relative, because arguments are split on spaces and the checkout's path may have one. -->
+                            <arguments>run build -- --outDir ../target/classes/static --emptyOutDir</arguments>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

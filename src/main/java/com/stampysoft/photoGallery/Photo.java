@@ -209,7 +209,7 @@ public class Photo implements Comparable<Photo>
 
     /**
      * This photo as a category's cover: its id and the one resolution the SPA will load, rather than the whole
-     * photo. A cover is only ever drawn by {@code getS3ImageUrl(defaultPhoto, 750)} in the ReactPhoto repo, which
+     * photo. A cover is only ever drawn by {@code getS3ImageUrl(defaultPhoto, 750)} in {@code frontend/}, which
      * walks {@code resolutions} smallest first and keeps the largest that fits in the box - so a one-entry list
      * gives it the same URL. Sending all of them made {@code /api/categories} 880KB, about two thirds of it
      * resolutions nobody reads, for a response fetched on every page load.

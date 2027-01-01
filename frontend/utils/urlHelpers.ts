@@ -8,7 +8,7 @@ const BASE_API_URL = `${SERVER_ORIGIN}/api`;
 
 // Images used to be fetched straight from two public S3 buckets, which meant a photo the API was
 // hiding was still reachable by anyone who guessed its filename. They now go through the server,
-// which applies the same visibility rule it applies to the JSON. See PROXY.md in the photoweb repo.
+// which applies the same visibility rule it applies to the JSON. See PROXY.md.
 const RESIZED_BASE_URL = `${SERVER_ORIGIN}/img/r/`;
 const FULL_SIZE_BASE_URL = `${SERVER_ORIGIN}/img/o/`;
 const RESIZED_REGEX = /\d+-\d+x\d+.*/;

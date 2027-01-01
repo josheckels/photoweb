@@ -5,3 +5,8 @@
 
 # The database password and, if you put them there, the server's AWS keys.
 /bin/server/server.env
+
+# Maven builds the frontend straight into target/classes/static. dist is where a manual "npm run build" puts it.
+/frontend/node_modules/
+/frontend/dist/
+/frontend/tsconfig.tsbuildinfo

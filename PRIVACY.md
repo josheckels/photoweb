@@ -338,7 +338,7 @@ render whatever the API returns — is correct for both anonymous and unlocked s
 The one thing to know: a share link is `/unlock?t=…`, not `/category/123?t=…`. The server knows
 which category the token belongs to and redirects there, so the SPA only ever sees an ordinary
 `/category/123` URL. If you'd rather the token ride on the category URL itself, the SPA would have
-to forward it on every fetch, which is the version that needs ReactPhoto changes.
+to forward it on every fetch, which is the version that needs frontend changes.
 
 ## Known limitations
 
