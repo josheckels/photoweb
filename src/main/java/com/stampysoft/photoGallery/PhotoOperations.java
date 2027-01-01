@@ -312,6 +312,12 @@ public class PhotoOperations
         return visible((List<Category>) query.getResultList(), visibility);
     }
 
+    /**
+     * Read-only because it loads every category with its parent and cover photo, around 2,600 entities: a
+     * read-write transaction keeps a snapshot of each and compares them all at commit, for a query that never
+     * writes. This backs {@code /api/categories}, which runs on every page load.
+     */
+    @Transactional(readOnly = true)
     public List<Category> getAllCategoriesAndDefaultPhotos(Visibility visibility)
     {
         Query query = getEntityManager().createQuery("SELECT c from Category c LEFT JOIN FETCH c.defaultPhoto LEFT JOIN FETCH c.parentCategory " + (visibility.isOwner() ? "" : " WHERE c._private = false "));

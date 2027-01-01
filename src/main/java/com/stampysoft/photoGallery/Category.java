@@ -266,8 +266,35 @@ public class Category extends BaseCategory implements Comparable<Category>
         Map<String, Object> result = new HashMap<>();
         result.put("id", getCategoryId());
         result.put("description", getDescription());
-        result.put("defaultPhoto", getVisibleDefaultPhoto());
+        result.put("defaultPhoto", getVisibleCoverMap());
         return result;
+    }
+
+    /**
+     * The category as {@code /api/categories} lists it: just what the SPA builds its tree and its cover grids
+     * from. Not the entity itself, which would bring the cover photo along whole - see {@link Photo#toCoverMap}.
+     */
+    public Map<String, Object> toSummaryMap() {
+        Map<String, Object> result = new HashMap<>();
+        result.put("id", getCategoryId());
+        result.put("description", getDescription());
+        result.put("createdOn", getCreatedOn());
+        result.put("parentCategoryId", getParentCategoryId());
+        result.put("defaultPhoto", getVisibleCoverMap());
+        return result;
+    }
+
+    /**
+     * The largest cover image the SPA draws, in pixels on the long side. It is {@code getS3ImageUrl(defaultPhoto,
+     * 750)} in both {@code category-grid.tsx} and {@code Categories.tsx}; change them together.
+     */
+    private static final int COVER_MAX_DIMENSION = 750;
+
+    /** {@link #getVisibleDefaultPhoto()} as a cover, so the visibility rule is the same one either way. */
+    private Map<String, Object> getVisibleCoverMap()
+    {
+        Photo photo = getVisibleDefaultPhoto();
+        return photo == null ? null : photo.toCoverMap(COVER_MAX_DIMENSION);
     }
 
     public boolean isOptOut()

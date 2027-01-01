@@ -203,6 +203,32 @@ public class Photo implements Comparable<Photo>
         return getResizedDimensions();
     }
 
+    /**
+     * This photo as a category's cover: its id and the one resolution the SPA will load, rather than the whole
+     * photo. A cover is only ever drawn by {@code getS3ImageUrl(defaultPhoto, 750)} in the ReactPhoto repo, which
+     * walks {@code resolutions} smallest first and keeps the largest that fits in the box - so a one-entry list
+     * gives it the same URL. Sending all of them made {@code /api/categories} 880KB, about two thirds of it
+     * resolutions nobody reads, for a response fetched on every page load.
+     * <p>
+     * Not a visibility check: callers pass a photo that has already been through {@link Category#getVisibleDefaultPhoto()}.
+     */
+    public Map<String, Object> toCoverMap(int maxDimension)
+    {
+        List<Resolution> resolutions = getResizedDimensions();
+        Resolution best = resolutions.get(0);
+        for (Resolution resolution : resolutions)
+        {
+            if (resolution.getWidth() <= maxDimension && resolution.getHeight() <= maxDimension)
+            {
+                best = resolution;
+            }
+        }
+        Map<String, Object> result = new HashMap<>();
+        result.put("id", getPhotoId());
+        result.put("resolutions", List.of(best));
+        return result;
+    }
+
     public void setCategories(Set<Category> categories)
     {
         _categories = categories;
