@@ -42,6 +42,28 @@ Each of the three phases can be run alone (`--skip-provision`, `--jar` without `
 manages against what it is about to write and says `unchanged` rather than rewriting it, so re-running
 after an edit to `server.env` changes exactly what the edit changed.
 
+## Deploying after that
+
+```bash
+bin/deploy.sh              # build the last commit and install it; the live data is left alone
+bin/deploy.sh --with-db    # the same, then replace the live database with the laptop's
+bin/deploy.sh --rollback   # put back the jar that was running before the last deploy
+```
+
+It builds **the last commit**, cloned to a temporary directory, and lists any uncommitted changes it is leaving
+out. Use `--with-db` when the code needs a schema change, since the schema only ever arrives inside the dump.
+
+A deploy counts as working when the app, asked over ssh, serves the page that was just built and can answer
+`/api/categories`. If not, it shows the end of the log and puts the previous jar back. It doesn't do that after
+`--with-db`, because the old code may not fit the new database. Then it checks the public address too, so a problem
+with Caddy or DNS is reported as that. The site is down for as long as the app takes to restart.
+
+The jar that was running is kept in the admin user's home as `previous.jar`, and only replaced while the site is up, so
+two bad deploys in a row still leave a good one to go back to. There is only the one.
+
+**It refuses a server that `provision.sh` didn't build**, including the one from before Caddy. That server's
+`restore.sh` ignores `--jar-only`, and would put whatever `db.backup` was last left there over the live database.
+
 ## Why the database has to come last
 
 `spring.jpa.hibernate.ddl-auto=validate`, and there are no migrations — the schema arrives inside the
