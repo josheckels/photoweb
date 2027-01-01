@@ -22,7 +22,7 @@ The main class is `com.stampysoft.photoGallery.admin.PhotoGalleryApp`. There are
 
 ## Architecture Overview
 
-This is a Spring Boot 3.4.4 photo gallery application with two distinct subsystems:
+This is a Spring Boot 4.2.1 photo gallery application with two distinct subsystems:
 
 ### Web Server (REST API + SPA)
 - REST controllers in `com.stampysoft.photoGallery.controller` serve JSON at `/api/*`

@@ -132,8 +132,8 @@ drops once face counts are known, since a solo-tagged photo with three faces is 
 
 If dev (macOS) and prod (Linux) differ, declare `org.bytedeco:opencv` twice with explicit
 `<classifier>macosx-arm64</classifier>` and `<classifier>linux-x86_64</classifier>` instead
-of using `opencv-platform`. `hibernate-vector`'s version is managed by the Boot 3.4.4 parent
-(Hibernate 6.6).
+of using `opencv-platform`. `hibernate-vector`'s version is managed by the Boot 4.2.1 parent
+(Hibernate 7.4).
 
 ### Models
 

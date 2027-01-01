@@ -21,7 +21,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.4.4</version>
+        <version>4.2.1</version>
     </parent>
 
     <groupId>com.stampysoft</groupId>
@@ -29,6 +29,9 @@
     <version>1.0-SNAPSHOT</version>
 
     <properties>
+        <!-- Bytecode level, not the JVM it runs on. The rebuilt server runs Java 25, but the live one is still on 17
+             and a publish ships this jar to it, so raising this before that server is replaced takes the site down. -->
+        <java.version>17</java.version>
         <!-- Do not drop back to 4.10.0-1.5.11: its macosx-arm64 libopencv_videoio links against
              @loader_path/libOrbbecSDK.1.9.dylib, which upstream never packaged, so videoio fails to load and takes
              FaceDetectorYN's class initializer down with it. 4.11 onwards has no @loader_path dependencies. -->
