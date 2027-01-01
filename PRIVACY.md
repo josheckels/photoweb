@@ -346,10 +346,9 @@ to forward it on every fetch, which is the version that needs frontend changes.
 
 ## Known limitations
 
-- **Image bytes stay public.** `Resolution` builds URLs straight against `resized.jeckels.com`, and
-  resized filenames are deterministic (`{photoId}-{w}x{h}.jpg`). A hidden photo is unlisted, not
-  unreachable: anyone walking photo ids against the bucket gets it. This is already true of every
-  `private` photo today. Closing it means proxying or signing those URLs — a separate project.
+- **An image URL already handed out keeps working for up to 7 days**, for anyone who has it, even if the photo is
+  then hidden. The buckets are private and `/img/**` applies `Visibility` before signing a URL, so guessing photo
+  ids gets nobody a hidden photo. See PROXY.md.
 - **Opt-out depends on the tag being there.** A photo of an opted-out person that was never tagged
   stays visible. That's the accepted trade for not acting on unconfirmed face proposals, and it's
   why the "Tagged, no face" column matters.

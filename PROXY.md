@@ -1,11 +1,14 @@
 # Proxying image bytes through the app
 
-The gap PRIVACY.md ends on. Today the API hides a photo's *metadata* and the browser fetches its
-*bytes* straight from a public S3 bucket, so a hidden photo is unlisted rather than unreachable:
+**Done, and live.** The buckets are private, and every image goes through `/img/**`. What follows is the design,
+written before it was built.
+
+The gap PRIVACY.md used to end on. The API hid a photo's *metadata* and the browser fetched its
+*bytes* straight from a public S3 bucket, so a hidden photo was unlisted rather than unreachable:
 
 > **Image bytes stay public.** `Resolution` builds URLs straight against `resized.jeckels.com`, and
 > resized filenames are deterministic (`{photoId}-{w}x{h}.jpg`). A hidden photo is unlisted, not
-> unreachable: anyone walking photo ids against the bucket gets it. — PRIVACY.md, Known limitations
+> unreachable: anyone walking photo ids against the bucket gets it.
 
 This closes it. Every image request goes through the app, gets the same `Visibility` check the JSON
 already gets, and is answered with a redirect to a short-lived S3 URL. The buckets become private,
@@ -245,16 +248,23 @@ or going back to nginx.
 - **Nothing here protects against a visitor who is legitimately shown a photo.** A share-token holder
   can save and forward what they can see, exactly as before. The unit of protection is unchanged.
 
-## Before this works
+## How it was rolled out
 
-The endpoint is built and verified against the production server, and the SPA now uses it. **Step 4
-is the only one left, and until it is done nothing is actually protected** — the buckets are still
-public, so every old URL still works and a hidden photo is still reachable by guessing its filename.
+All four steps are done. On 2027-01-01 an original and a resized image both answered 403 without a signature and
+loaded with one. To check again:
+
+```bash
+for p in r/34473-1400x933.jpg o/34473/VowRenewal-2024-04-090.jpg; do
+  u=$(curl -s -o /dev/null -w '%{redirect_url}' "https://jeckels.com/img/$p")
+  curl -s -r 0-0 -o /dev/null -w 'signed: %{http_code}\n' "$u"            # 206
+  curl -s -r 0-0 -o /dev/null -w 'public: %{http_code}\n' "${u%%\?*}"     # 403
+done
+```
 
 1. **Build and deploy the app change**, with `photoweb.image.source=s3` in the prod profile.
 2. **Put S3 credentials on the LightSail box** — no instance role exists to fall back on. Verify by
    hitting `/img/r/<some public photo>` before step 4.
-3. **Rebuild the SPA**: `mvn package` builds it into the jar. Until this lands, the deployed bundle still points at the buckets.
+3. **Rebuild the SPA**: `mvn package` builds it into the jar.
 4. **Remove public-read from both buckets.** Do this last: between steps 3 and 4 both paths work, and
    after step 4 only the new one does. This is the irreversible-feeling step, and it is also the only
    one that actually closes the hole.

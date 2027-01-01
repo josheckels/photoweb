@@ -64,6 +64,152 @@ two bad deploys in a row still leave a good one to go back to. There is only the
 **It refuses a server that `provision.sh` didn't build**, including the one from before Caddy. That server's
 `restore.sh` ignores `--jar-only`, and would put whatever `db.backup` was last left there over the live database.
 
+## Keeping it patched
+
+| What | How it gets updates |
+|---|---|
+| Ubuntu's packages, including Java | security fixes, every day at 10:00 UTC |
+| Caddy, Postgres 18.x, pgvector | every new release, in the same run |
+| The kernel | the same, then a reboot at `REBOOT_TIME` (11:10 UTC) when one is needed |
+| Spring Boot, Tomcat and everything else in the jar | **only by updating `pom.xml` or `frontend/` and deploying** |
+
+Ubuntu's `unattended-upgrades` does the work, and `provision.sh` adds Caddy's and Postgres's repositories to what
+it covers. Caddy matters most: it is what faces the internet, and it has its own TLS code, so Ubuntu's OpenSSL
+fixes do nothing for it. A new major version of Postgres or Ubuntu never installs itself.
+
+The run is at 10:00 rather than Ubuntu's 06:00 to 07:00 because the old server kept running out of memory at that
+time of day. The daily restart at 11:00 is what puts a new Java into use. Livepatch can't replace the reboots,
+because it needs snapd.
+
+Re-running `provision.sh` brings every package up to date as well, and says if a reboot is needed. Nothing sends
+mail when an update fails, so look now and then:
+
+```bash
+ssh -i "$SSH_KEY" ubuntu@jeckels.com \
+  'tail -5 /var/log/unattended-upgrades/unattended-upgrades.log; apt list --upgradable; ls /var/run/reboot-required'
+```
+
+## Replacing the live server
+
+Build the new box under a temporary name, test it over real HTTPS, then move the live static IP onto it.
+Nobody waits for DNS, and moving the IP back is the rollback. Expect a few minutes of downtime at the
+switch: the new box can only get a certificate for the real domain once that name reaches it.
+
+The examples use `new.jeckels.com`, `photoweb-2027` and `photoweb-2027-ip` for the new box, and
+`OLD_INSTANCE` and `OLD_IP_NAME` for whatever step 1 says the live one is called.
+
+### 1. Find the live server
+
+Use a profile for the AWS account that owns it. `aws login --profile NAME` creates one.
+
+```bash
+export AWS_PROFILE=jeckels AWS_REGION=us-west-2
+aws lightsail get-instances --query "instances[].[name,publicIpAddress,isStaticIp,sshKeyName,bundleId]" --output table
+aws lightsail get-static-ips --query "staticIps[].[name,ipAddress,attachedTo]" --output table
+aws lightsail get-bundles --query "bundles[?instanceType=='micro'].[bundleId,isActive,price,supportedPlatforms[0]]" --output table
+aws lightsail get-blueprints --query "blueprints[?contains(blueprintId, 'ubuntu')].[blueprintId,version,isActive]" --output table
+```
+
+If the address `dig +short jeckels.com` gives isn't in that list, this is the wrong account or region:
+stop. Note the live server's instance, static IP and SSH key names.
+
+### 2. Create `server.env`
+
+Copy `server.env.example` to `server.env` and set:
+
+| Setting | Value |
+|---|---|
+| `DOMAIN` | `new.jeckels.com` |
+| `SITE_BASE_URL` | `https://new.jeckels.com/`, or `bin/deploy.sh` would check the live site instead |
+| `ACME_EMAIL` | a real address |
+| `LIGHTSAIL_PROFILE` | the profile from step 1 |
+| `INSTANCE_NAME`, `STATIC_IP_NAME` | new names. Reusing the live ones would build nothing new |
+| `BLUEPRINT_ID`, `BUNDLE_ID` | ones step 1 lists, the bundle active and for Linux |
+| `KEY_PAIR_NAME` | the live server's SSH key name, so that `SSH_KEY` fits both. Leave it empty for `LightsailDefaultKeyPair` |
+| `DB_USER` | `photoweb`. `provision.sh` refuses `postgres` |
+| `DB_PASSWORD` | a new password, in single quotes |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the `photoweb-server-reader` key; see [The two IAM users](#the-two-iam-users) |
+
+### 3. Create the box and its temporary name
+
+```bash
+bin/server/create-instance.sh
+```
+
+The commands from here on use `$SSH_KEY`, so load the settings with `source bin/server/server.env`.
+
+Add `A` records for `new` and `www.new` pointing at the address it prints. Both are needed, because
+`provision.sh` always sets up the `www.` name too. Leave `MANAGE_DNS=false`: `www` is a `CNAME` in the
+live zone, and the script only knows how to write `A` records. Then, once both resolve:
+
+```bash
+dig +short new.jeckels.com www.new.jeckels.com
+ssh -i "$SSH_KEY" ubuntu@new.jeckels.com 'cloud-init status --wait'
+```
+
+### 4. Provision and deploy
+
+```bash
+bin/server/setup-server.sh
+bin/deploy.sh --with-db
+```
+
+The second builds **the last commit**, so commit first. A failure on an `apt` lock in the first means a new
+box is still updating itself. Wait a few minutes and re-run. Both go to `DOMAIN`, so the live site is
+untouched; the admin UI still publishes to the live one.
+
+### 5. Test
+
+```bash
+curl -I https://new.jeckels.com/            # 200, and no certificate error
+curl -I http://new.jeckels.com/             # redirects to https
+curl -I https://www.new.jeckels.com/        # redirects to new.jeckels.com
+curl -m 5 http://new.jeckels.com:8080/      # must fail
+ssh -i "$SSH_KEY" ubuntu@new.jeckels.com \
+  'systemctl status photoweb caddy --no-pager | grep -E "Active|Memory"; free -m; sudo journalctl -u photoweb -p err --no-pager'
+```
+
+- In a browser: categories, photos, a full-size download, and a share link. The admin UI builds those from
+  `SiteBaseURL` in `src/config.properties`, so change the start of one to `https://new.jeckels.com/`.
+- Run `sudo reboot` on the box and check that the site comes back by itself.
+- Leave it a day and look at the memory again. If `photoweb` settles near `MemoryHigh`, use a bigger bundle.
+
+### 6. Cut over
+
+If the code or data has changed since step 4, run `bin/deploy.sh --with-db` again. Then move the address:
+
+```bash
+aws lightsail detach-static-ip --static-ip-name photoweb-2027-ip
+aws lightsail detach-static-ip --static-ip-name OLD_IP_NAME
+aws lightsail attach-static-ip --static-ip-name OLD_IP_NAME --instance-name photoweb-2027
+aws lightsail get-static-ip --static-ip-name OLD_IP_NAME --query staticIp.attachedTo
+```
+
+**Only once that prints the new instance's name**, set `DOMAIN=jeckels.com`,
+`SITE_BASE_URL=https://jeckels.com/` and `STATIC_IP_NAME=OLD_IP_NAME` in `server.env`. Any earlier, and
+`setup-server.sh` would provision the live server instead. Then, forgetting the old box's host key:
+
+```bash
+ssh-keygen -R jeckels.com; ssh-keygen -R "$(dig +short jeckels.com)"
+bin/server/setup-server.sh                  # switches the domain and gets its certificate
+curl -I https://jeckels.com/                # 200, with a Via or Server header naming Caddy
+curl -I https://www.jeckels.com/
+```
+
+Finish by publishing once from the admin UI, which checks that it reaches the new box.
+
+If step 1 says the live address is *not* static, there is nothing to move. Point the `jeckels.com` `A`
+record at the new box's static IP instead, wait for `dig` to agree, and then change `DOMAIN` and
+`SITE_BASE_URL` and carry on from `ssh-keygen`.
+
+### 7. Roll back, or clean up
+
+To roll back, detach `OLD_IP_NAME`, attach it to `OLD_INSTANCE`, and run the two `ssh-keygen -R` commands
+again. The old box still has everything, including its certificate, for as long as that lasts.
+
+After a week or two: snapshot the old instance and delete it, release the temporary static IP (AWS may
+charge for one that isn't attached), and remove the two temporary DNS records.
+
 ## Why the database has to come last
 
 `spring.jpa.hibernate.ddl-auto=validate`, and there are no migrations — the schema arrives inside the
@@ -87,8 +233,8 @@ This means **`bin/server/` builds a new box, not the one currently running.** Th
 `restore.sh` still copies the jar into `/opt/tomcat`, it still runs nginx and certbot, and it should
 be left alone until it is replaced — publishing to it keeps working exactly as before, because
 `publish-db.sh` only ever calls `./restore.sh` and does not care what that script does. Converting
-the existing box in place is not supported; rebuilding is the intended path, and takes about ten
-minutes plus a publish.
+the existing box in place is not supported; rebuilding is the intended path. See
+[Replacing the live server](#replacing-the-live-server).
 
 **Ubuntu 24.04, Java 25 and Postgres 18.** 24.04 is the newest Ubuntu Lightsail offers as of January 2027;
 when 26.04 appears, `BLUEPRINT_ID` is the only thing to change. The live server is on 22.04, Java 17 and Postgres 14, the last of which stopped getting fixes in November 2026. Java is pinned as
@@ -153,6 +299,11 @@ server, so every `ALTER ... OWNER TO` in the restore failed. `pg_restore` ignore
 everything owned by `postgres`, which works — but it buried any *real* restore failure in several
 hundred lines of identical noise. The role is created `NOLOGIN`; nothing ever connects as it.
 
+**The app doesn't connect as `postgres`.** That is a superuser, so a SQL injection bug could have run commands on
+the server. The app now connects as `photoweb`, which reaches the tables by being a member of `labkey`. Membership
+survives a publish dropping the database, which grants on the tables would not. The `postgres` role has no
+password; administer it with `sudo -u postgres psql`.
+
 **Explicit ports.** `put-instance-public-ports` replaces the instance's whole firewall rather than
 adding to it, so `create-instance.sh` is the complete list: 22, 80, 443. Postgres and the app's 8080
 are not on it and are not reachable from outside. `ufw` is left off, as it is on the current box,
@@ -200,6 +351,8 @@ the other way. `~/.aws/credentials` cannot be used here at all: the service acco
 | `/var/lib/caddy` | Caddy | certificates and the ACME account |
 | `/var/log/caddy/access.log` | Caddy | the access log, rolled at 20MB |
 | `/etc/cron.d/photoweb` | `provision.sh` | the daily restart |
+| `/etc/apt/apt.conf.d/52photoweb` | `provision.sh` | what updates itself, and when to reboot |
+| `/etc/systemd/system/apt-daily-upgrade.timer.d/photoweb.conf` | `provision.sh` | when the updates run |
 | `/home/ubuntu/restore.sh` | `provision.sh` | what a publish runs; see PUBLISHING.md |
 
 Two files that are *not* copies of anything on the laptop, deliberately:
@@ -259,16 +412,3 @@ checks on the box, install AWS's own build:
 curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip
 unzip awscliv2.zip && sudo ./aws/install
 ```
-
-## Still outstanding
-
-Carried over from the end of the old notes, and still true:
-
-1. **Rebuild the SPA against `/img/**` and redeploy.** In `frontend/`: `utils/urlHelpers.ts` — the
-   two base URLs become `/img/r/` and `/img/o/`, and both originals paths gain the photo id;
-   `src/pages/Photo.tsx` — the download fetch needs `credentials: 'include'`. Then
-   `mvn package`, which builds the SPA into the jar, and redeploy it.
-
-2. **Remove public-read from `photo.jeckels.com` and `resized.jeckels.com`.** Do this **last** —
-   until then both paths work, and afterwards only `/img/**` does. Check first that no DNS record
-   points at the buckets. **Until this step is done, nothing is actually protected.**

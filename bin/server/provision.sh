@@ -43,19 +43,23 @@ SERVICE_MEMORY_MAX="${SERVICE_MEMORY_MAX-450M}"
 REMOVE_SNAPD="${REMOVE_SNAPD:-true}"
 IMAGE_SOURCE="${IMAGE_SOURCE:-s3}"
 SITE_BASE_URL="${SITE_BASE_URL:-https://$DOMAIN/}"
-DAILY_RESTART_CRON="${DAILY_RESTART_CRON:-0 11 * * *}"
+DAILY_RESTART_CRON="${DAILY_RESTART_CRON-0 11 * * *}"
 PG_VERSION="${PG_VERSION:-18}"
 DB_NAME="${DB_NAME:-photo_gallery}"
-DB_USER="${DB_USER:-postgres}"
+DB_USER="${DB_USER:-photoweb}"
 DB_OWNER_ROLE="${DB_OWNER_ROLE:-labkey}"
 PG_PASSWORD_ENCRYPTION="${PG_PASSWORD_ENCRYPTION:-scram-sha-256}"
-SWAP_SIZE="${SWAP_SIZE:-2G}"
+SWAP_SIZE="${SWAP_SIZE-2G}"
 S3_REGION="${S3_REGION:-us-west-2}"
 S3_ORIGINALS_BUCKET="${S3_ORIGINALS_BUCKET:?S3_ORIGINALS_BUCKET is not set}"
 S3_RESIZED_BUCKET="${S3_RESIZED_BUCKET:?S3_RESIZED_BUCKET is not set}"
 S3_PROFILE="${S3_PROFILE:-photoweb}"
 ACME_STAGING="${ACME_STAGING:-false}"
 ENABLE_UFW="${ENABLE_UFW:-false}"
+REBOOT_TIME="${REBOOT_TIME-11:10}"
+
+# As a superuser, a SQL injection in the app could run commands on the server.
+[[ "$DB_USER" != postgres ]] || { echo "DB_USER must not be postgres - use photoweb. See SERVER.md." >&2; exit 1; }
 
 DATA_DIR=/var/lib/photoweb
 CONF_DIR=/etc/photoweb
@@ -96,7 +100,7 @@ apt-get update -qq
 apt-get install -y -qq \
     ca-certificates curl gnupg unzip net-tools \
     openjdk-25-jre-headless \
-    cron
+    cron unattended-upgrades
 note "java: $(java -version 2>&1 | head -1)"
 
 
@@ -157,6 +161,33 @@ fi
 
 
 ########################################################################################################
+step "Updates"
+
+# After the swapfile, because this is the most memory the box uses at once. --with-new-pkgs because each
+# kernel is a new package, which a plain upgrade would hold back.
+apt-get upgrade -y -qq --with-new-pkgs \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+note "installed packages are up to date"
+
+# Ubuntu's own configuration already covers its security fixes, and these origins are added to that list.
+# Postgres stays on its major version, which is part of the package name.
+# The Dpkg options matter: without them unattended-upgrades skips any package whose new version changes a
+# config file edited here, which the Caddyfile always is.
+install_file /etc/apt/apt.conf.d/52photoweb 644 root:root <<EOF
+// Managed by bin/server/provision.sh. See SERVER.md.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Origins-Pattern {
+    "origin=cloudsmith/caddy/stable";
+    "origin=apt.postgresql.org,codename=\${distro_codename}-pgdg";
+};
+Dpkg::Options { "--force-confdef"; "--force-confold"; };
+Unattended-Upgrade::Automatic-Reboot "$([[ -n "$REBOOT_TIME" ]] && echo true || echo false)";
+${REBOOT_TIME:+Unattended-Upgrade::Automatic-Reboot-Time "$REBOOT_TIME";}
+EOF
+
+
+########################################################################################################
 step "PostgreSQL $PG_VERSION and pgvector"
 
 # From PGDG rather than Ubuntu, because Ubuntu 24.04 itself only carries Postgres 16. pgvector is not
@@ -208,12 +239,20 @@ for attempt in $(seq 1 30); do
     sleep 1
 done
 
+if psql_pg -Atq -c "select 1 from pg_roles where rolname = $(sql_literal "$DB_USER")" | grep -q 1; then
+    note "unchanged: role $DB_USER"
+else
+    psql_pg -q -c "CREATE ROLE \"$DB_USER\""
+    note "created role $DB_USER, which the app connects as"
+fi
 # Set after the encryption method, not before: the stored verifier is written in whatever scheme was
 # in force at the time, so doing this the other way round leaves an md5 hash no scram login can use.
-psql_pg -q -c "ALTER ROLE \"$DB_USER\" WITH PASSWORD $(sql_literal "$DB_PASSWORD")"
+psql_pg -q -c "ALTER ROLE \"$DB_USER\" WITH LOGIN NOSUPERUSER PASSWORD $(sql_literal "$DB_PASSWORD")"
 note "set the password for role $DB_USER"
+# Nothing logs in as postgres with a password: root gets there through sudo and the local socket.
+psql_pg -q -c "ALTER ROLE postgres PASSWORD NULL"
 
-if [[ -n "$DB_OWNER_ROLE" && "$DB_OWNER_ROLE" != "$DB_USER" ]]; then
+if [[ "$DB_OWNER_ROLE" != "$DB_USER" ]]; then
     # The laptop's dump says this role owns every table. Without it here, pg_restore reports an error
     # per object, ignores them all, and leaves everything owned by postgres - which works, but buries
     # any real failure in several hundred lines of noise. NOLOGIN: nothing ever connects as it.
@@ -223,6 +262,10 @@ if [[ -n "$DB_OWNER_ROLE" && "$DB_OWNER_ROLE" != "$DB_USER" ]]; then
         psql_pg -q -c "CREATE ROLE \"$DB_OWNER_ROLE\" NOLOGIN"
         note "created role $DB_OWNER_ROLE (NOLOGIN, owns the restored objects)"
     fi
+    # How the app reaches the tables. Membership outlives the database being dropped by every publish,
+    # which grants on the tables themselves would not.
+    psql_pg -q -c "SET client_min_messages = warning" -c "GRANT \"$DB_OWNER_ROLE\" TO \"$DB_USER\""
+    note "$DB_USER is a member of $DB_OWNER_ROLE"
 fi
 
 if psql_pg -Atq -c "select 1 from pg_database where datname = $(sql_literal "$DB_NAME")" | grep -q 1; then
@@ -560,6 +603,27 @@ fi
 
 
 ########################################################################################################
+step "Update schedule"
+
+# Ubuntu's default is some time from 06:00 to 07:00, when the old server kept running out of memory. This is
+# also shortly before the daily restart and REBOOT_TIME, which put the updates into effect.
+# Near the end of this script because restarting the timer after 10:00 starts a run at once, and that would hold
+# the apt lock this script needs.
+install_file /etc/systemd/system/apt-daily-upgrade.timer.d/photoweb.conf 644 root:root <<EOF
+# Managed by bin/server/provision.sh. See SERVER.md.
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 10:00 UTC
+RandomizedDelaySec=0
+EOF
+if [[ $FILE_CHANGED -eq 1 ]]; then
+    systemctl daemon-reload
+    systemctl restart apt-daily-upgrade.timer
+fi
+systemctl enable -q --now apt-daily.timer apt-daily-upgrade.timer
+
+
+########################################################################################################
 step "Firewall"
 
 if [[ "$ENABLE_UFW" == "true" ]]; then
@@ -580,6 +644,7 @@ note "database     $DB_NAME, $(psql_pg -Atqc "select count(*) from information_s
 note "certificate  $CERT_STATUS"
 note "jar          $([[ -f "$JAR_PATH" ]] && echo "$JAR_PATH" || echo 'not installed yet')"
 note "photoweb     $(systemctl is-active photoweb.service || true)"
+[[ -f /var/run/reboot-required ]] && note "REBOOT NEEDED to finish installing updates:  sudo reboot"
 echo
 if [[ ! -f "$JAR_PATH" ]]; then
     note "Next: publish from the laptop, which ships the jar and the database and starts the app:"
