@@ -131,9 +131,9 @@ final class ShareTokenCookie
 
     private static void write(HttpServletResponse response, String value, Duration maxAge)
     {
-        // No Secure flag: nginx terminates TLS and Tomcat only ever speaks HTTP, so the app can't tell a secure
+        // No Secure flag: Caddy terminates TLS and Tomcat only ever speaks HTTP, so the app can't tell a secure
         // request from an insecure one without teaching it about forwarded headers. The browser only ever talks
-        // to nginx, over HTTPS.
+        // to Caddy, over HTTPS.
         //
         // SameSite=Lax, because a share link arrives as a top-level navigation from an email or a text message,
         // which Lax allows. Strict would drop the cookie on that first navigation, so the page would render as

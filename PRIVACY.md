@@ -217,7 +217,7 @@ regenerated.
 | Attribute | Value | Why |
 |---|---|---|
 | `HttpOnly` | true | The SPA never reads it |
-| `Secure` | not set | nginx terminates TLS in front of Tomcat, which only ever speaks HTTP, so the app can't tell a secure request from an insecure one without being taught about forwarded headers. The browser only ever talks to nginx, over HTTPS |
+| `Secure` | not set | the reverse proxy terminates TLS in front of Tomcat, which only ever speaks HTTP, so the app can't tell a secure request from an insecure one without being taught about forwarded headers. The browser only ever talks to the proxy, over HTTPS |
 | `SameSite` | `Lax` | A share link arrives as a top-level navigation from an email or a text. `Strict` would drop the cookie on that first navigation, so the page would render empty and then correct itself |
 | `Path` | `/` | `/unlock` and `/api/*` both need it |
 | `Max-Age` | 365 days, restarted on every request whose tokens still resolve | The point of the exercise |

@@ -218,8 +218,9 @@ the frontend changing again:
 
 URLs then never rotate, `immutable` caching works properly, and repeat visits cost nothing. The auth
 subrequest can be cached hard in nginx for the same reason the restricted-id set can be cached in
-Java. Deferred rather than built because it needs an nginx config that this repo does not currently
-have, and it does not work on the laptop.
+Java. Deferred rather than built because it does not work on the laptop, and because the server now runs
+Caddy (see SERVER.md), which has no built-in equivalent of `proxy_cache`: this would mean a cache plugin,
+or going back to nginx.
 
 ## Known limitations
 

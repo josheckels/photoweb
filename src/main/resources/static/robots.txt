@@ -1,5 +1,5 @@
 # ExaSearchBot rendered the whole site at ~10 requests a second from a /24, on 19 Dec 2026, which set off
-# the CPU alarm. nginx also refuses it outright (bin/server/provision.sh), because a crawler only re-reads
+# the CPU alarm. Caddy also refuses it outright (bin/server/provision.sh), because a crawler only re-reads
 # this file now and then.
 User-agent: ExaSearchBot
 Disallow: /

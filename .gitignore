@@ -2,3 +2,6 @@
 /target/
 /out/
 /.idea/
+
+# The database password and, if you put them there, the server's AWS keys.
+/bin/server/server.env
