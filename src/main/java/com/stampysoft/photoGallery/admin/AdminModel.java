@@ -196,6 +196,10 @@ public class AdminModel
     {
         AdminFrame.getFrame().getPhotoOperations().setDefaultPhoto(category, photo);
         category.setDefaultPhoto(photo);
+        for (CategoryListener listener : _categoryListeners)
+        {
+            listener.defaultPhotoChanged(category, photo);
+        }
     }
 
     public void deleteCategory(Category category)

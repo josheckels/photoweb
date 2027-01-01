@@ -7,10 +7,12 @@
 package com.stampysoft.photoGallery.admin;
 
 import com.stampysoft.photoGallery.Category;
+import com.stampysoft.photoGallery.CoverProblem;
 import com.stampysoft.photoGallery.Photo;
 import com.stampysoft.photoGallery.PhotoOperations;
 import com.stampysoft.photoGallery.ShareTokens;
 import com.stampysoft.photoGallery.Visibility;
+import com.stampysoft.photoGallery.config.DatabaseChangeTracker;
 import com.stampysoft.util.Configuration;
 
 import javax.swing.*;
@@ -30,8 +32,11 @@ import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 
 /**
  * @author josh
@@ -56,6 +61,15 @@ public class CategoryTree extends JTree
     /** How many categories the confirmation dialog spells out before it just gives the count. */
     private static final int MAX_CATEGORIES_SHOWN = 15;
 
+    /** How often to look for writes that might have hidden or revealed a cover. */
+    private static final int COVER_CHECK_INTERVAL_MILLIS = 1000;
+
+    /** The categories whose chosen cover the public can't see, by id. Replaced whole, and only on the EDT. */
+    private Map<Integer, PhotoOperations.BrokenCover> _hiddenCovers = Map.of();
+    private long _coversCheckedAtWrite = -1;
+    private long _lastSeenWrite = -1;
+    private boolean _checkingCovers = false;
+
     public CategoryTree()
     {
         super(new CategoryTreeNode(null, null));
@@ -66,6 +80,27 @@ public class CategoryTree extends JTree
         setCellEditor(new CategoryCellEditor(this, renderer));
 
         setEditable(true);
+
+        // The renderer's tooltips only show on a tree that has asked for them
+        ToolTipManager.sharedInstance().registerComponent(this);
+
+        AdminModel.getModel().addCategoryListener(new CategoryListener()
+        {
+            @Override
+            public void categoryChanged(Category category) { }
+
+            @Override
+            public void requestAddCategory(Category category) { }
+
+            @Override
+            public void defaultPhotoChanged(Category category, Photo photo)
+            {
+                ((CategoryTreeNode) getModel().getRoot()).applyDefaultPhoto(category, photo);
+                repaint();
+            }
+        });
+
+        new Timer(COVER_CHECK_INTERVAL_MILLIS, e -> checkCovers()).start();
 
         _menu.setLightWeightPopupEnabled(true);
         _menu.setOpaque(true);
@@ -309,6 +344,72 @@ public class CategoryTree extends JTree
             }
 
         });
+    }
+
+    /**
+     * Why the public can't see the cover this category has, or null if they can, or if it's private and so has no
+     * public card to look broken.
+     */
+    CoverProblem getHiddenCoverProblem(Category category)
+    {
+        PhotoOperations.BrokenCover hidden = _hiddenCovers.get(category.getCategoryId());
+        // The set lags by a second or two, so don't apply it to a category that has since changed
+        if (hidden == null || category.isPrivate() || !hidden.category().getDefaultPhoto().equals(category.getDefaultPhoto()))
+        {
+            return null;
+        }
+        return hidden.problem();
+    }
+
+    /**
+     * Works out which covers are hidden again, if the database has been written to since last time. Watching the
+     * write count rather than particular events, because a cover can be hidden from a long way off - a face
+     * accepted in the People tab is enough, if that person has opted out.
+     */
+    private void checkCovers()
+    {
+        long writes = DatabaseChangeTracker.currentWriteCount();
+        // Wait for a quiet second, so that a scan doesn't cause a query for each second it runs
+        boolean settled = writes == _lastSeenWrite;
+        _lastSeenWrite = writes;
+        if (!settled || writes == _coversCheckedAtWrite || _checkingCovers)
+        {
+            return;
+        }
+        _checkingCovers = true;
+        _coversCheckedAtWrite = writes;
+        new SwingWorker<Map<Integer, PhotoOperations.BrokenCover>, Void>()
+        {
+            @Override
+            protected Map<Integer, PhotoOperations.BrokenCover> doInBackground()
+            {
+                Map<Integer, PhotoOperations.BrokenCover> result = new HashMap<>();
+                for (PhotoOperations.BrokenCover broken : AdminFrame.getFrame().getPhotoOperations().getBrokenCovers())
+                {
+                    if (broken.problem() != CoverProblem.NO_COVER)
+                    {
+                        result.put(broken.category().getCategoryId(), broken);
+                    }
+                }
+                return result;
+            }
+
+            @Override
+            protected void done()
+            {
+                _checkingCovers = false;
+                try
+                {
+                    _hiddenCovers = get();
+                    repaint();
+                }
+                catch (InterruptedException | ExecutionException e)
+                {
+                    // Only the colouring is out of date, and the next write tries again
+                    e.printStackTrace();
+                }
+            }
+        }.execute();
     }
 
     private CategoryTreeNode selectedNode()

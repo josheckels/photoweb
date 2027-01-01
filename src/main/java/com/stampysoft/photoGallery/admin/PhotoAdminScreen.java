@@ -8,6 +8,7 @@ package com.stampysoft.photoGallery.admin;
 
 import com.stampysoft.gui.AbstractPanel;
 import com.stampysoft.photoGallery.Category;
+import com.stampysoft.photoGallery.CoverProblem;
 import com.stampysoft.photoGallery.Photo;
 import com.stampysoft.photoGallery.faces.PeoplePanel;
 import com.stampysoft.util.SystemException;
@@ -481,9 +482,18 @@ public class PhotoAdminScreen extends AbstractPanel
             TreePath[] paths = _categoryTree.getSelectionPaths();
             if (paths != null)
             {
+                if (!confirmPublicCover(currentPhoto, paths))
+                {
+                    return;
+                }
                 for (TreePath path : paths)
                 {
                     Category category = ((CategoryTreeNode) path.getLastPathComponent()).getCategory();
+                    if (category == null)
+                    {
+                        // The root stands for the whole gallery, and has no cover
+                        continue;
+                    }
                     if (category.getDefaultPhoto() != null)
                     {
                         if (JOptionPane.showConfirmDialog(AdminFrame.getFrame(), "Are you sure you want to change the category photo?", "Change Category Default", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION)
@@ -609,6 +619,38 @@ public class PhotoAdminScreen extends AbstractPanel
         {
             _categoryTabbedPane.setTitleAt(index, _pendingFaceCount == 0 ? "People" : "People (" + _pendingFaceCount + ")");
         }
+    }
+
+    /**
+     * Asks before giving a public category a cover the public can't see, which leaves it looking broken to
+     * everybody but the owner. Returns false to leave the covers alone.
+     */
+    private boolean confirmPublicCover(Photo photo, TreePath[] paths)
+    {
+        boolean anyPublic = false;
+        for (TreePath path : paths)
+        {
+            Category category = ((CategoryTreeNode) path.getLastPathComponent()).getCategory();
+            anyPublic |= category != null && !category.isPrivate();
+        }
+        if (!anyPublic)
+        {
+            return true;
+        }
+        CoverProblem problem = AdminFrame.getFrame().getPhotoOperations().getCoverProblem(photo);
+        if (problem == null)
+        {
+            return true;
+        }
+
+        String reason = problem == CoverProblem.PRIVATE_PHOTO
+                ? "This photo is private"
+                : "Somebody in this photo has opted out of appearing publicly";
+        Object[] options = {"Use Anyway", "Cancel"};
+        return JOptionPane.showOptionDialog(AdminFrame.getFrame(),
+                reason + ", so a public category using it\nas its cover will look like it has none.",
+                "Cover Hidden from the Public", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
+                null, options, options[1]) == 0;
     }
 
     private void refreshDefaultPhotoButtonStatus()

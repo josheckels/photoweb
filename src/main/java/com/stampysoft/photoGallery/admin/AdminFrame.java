@@ -76,6 +76,10 @@ public class AdminFrame extends JFrame
         publishMenuItem.addActionListener(e -> publishDatabase());
         toolsMenu.add(publishMenuItem);
 
+        JMenuItem coversMenuItem = new JMenuItem("Fix Category Covers...");
+        coversMenuItem.addActionListener(e -> CategoryCoverDialog.show(this));
+        toolsMenu.add(coversMenuItem);
+
         // Checked as the menu opens rather than once at startup, so that fixing a missing key file shows up without
         // having to restart, and so the reason it can't run is on the item itself.
         toolsMenu.addMenuListener(new MenuListener()
@@ -87,6 +91,20 @@ public class AdminFrame extends JFrame
                 publishMenuItem.setToolTipText(problem == null
                         ? "Copy this database over the one on " + DatabasePublisher.describeTarget()
                         : problem);
+
+                // Counted here rather than remembered, since a cover can break long after it was chosen: its photo
+                // is made private, or somebody in it opts out
+                try
+                {
+                    int broken = photoOperations.getBrokenCovers().size();
+                    coversMenuItem.setText(broken == 0 ? "Fix Category Covers..." : "Fix Category Covers (" + broken + ")...");
+                }
+                catch (RuntimeException ex)
+                {
+                    // Opening the menu shouldn't fail for want of a number
+                    ex.printStackTrace();
+                    coversMenuItem.setText("Fix Category Covers...");
+                }
             }
 
             public void menuDeselected(MenuEvent e) { }

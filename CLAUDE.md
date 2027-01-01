@@ -52,6 +52,12 @@ This is a Spring Boot 4.2.1 photo gallery application with two distinct subsyste
 - `AdminFrame` is a `JFrame` Spring component (`@ConditionalOnProperty`) — the singleton Swing entry point
 - `AdminModel` is a static singleton event bus (listeners for category/photo/photographer changes)
 - The Swing UI allows browsing, editing, and adding photos; on import, images are resized locally and uploaded to S3
+- **Tools > Fix Category Covers…** (`CategoryCoverDialog`) lists the public categories whose cover anonymous visitors
+  can't see and offers their public photos instead. The tree draws the same problem in orange, and no cover at all in
+  red. `CategoryTree` watches `DatabaseChangeTracker`'s write count to know when to look again, since tagging an
+  opted-out person in a photo is enough to hide a cover
+- **The tree holds detached `Category` copies and saves them whole**, so change a cover through
+  `AdminModel.setDefaultPhoto`, which updates those copies too; otherwise a later save puts the old cover back
 
 ### Data Layer
 - Core JPA entities: `Photo`, `Category`, `Photographer`, `Comment`

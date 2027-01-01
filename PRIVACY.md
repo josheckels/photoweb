@@ -325,6 +325,10 @@ itself. Selecting more than
 immediately evict; the suggestion is to share a parent category, since one link covers its whole
 subtree anyway.
 
+A cover that is private, or shows somebody who has opted out, leaves a public category looking broken to
+everybody but the owner. The tree draws those in orange, **Tools > Fix Category Covers…** offers each one's
+public photos as replacements, and *Set Default Photo* warns before creating another.
+
 The owner link lives on the root node because the owner's access isn't a property of any category. It
 is the only way into private mode, so a gallery with no owner token has nobody who can see private
 photos at all — which is also what makes it safe to leave unset.

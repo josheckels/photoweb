@@ -330,6 +330,70 @@ public class PhotoOperations
         return visible((List<Category>) query.getResultList(), visibility);
     }
 
+    /** A public category whose cover an anonymous visitor can't see, and why. */
+    public record BrokenCover(Category category, CoverProblem problem) {}
+
+    /**
+     * The public categories that look broken to an anonymous visitor because there is no cover they may see,
+     * newest first. Private categories aren't here: nobody anonymous sees their cards at all.
+     */
+    @Transactional(readOnly = true)
+    public List<BrokenCover> getBrokenCovers()
+    {
+        Visibility visibility = createVisibility(Set.of());
+        List<BrokenCover> result = new ArrayList<>();
+        for (Category category : getAllCategoriesAndDefaultPhotos(visibility))
+        {
+            CoverProblem problem = CoverProblem.of(category.getDefaultPhoto(), visibility);
+            if (problem != null)
+            {
+                result.add(new BrokenCover(category, problem));
+            }
+        }
+        result.sort(java.util.Comparator.comparing((BrokenCover b) -> b.category().getCreatedOn()).reversed());
+        return result;
+    }
+
+    /** What would be wrong with this photo as a public category's cover, or null if nothing would. */
+    @Transactional(readOnly = true)
+    public CoverProblem getCoverProblem(Photo photo)
+    {
+        // The row rather than the caller's copy, which may be out of date
+        return CoverProblem.of(getEntityManager().find(Photo.class, photo.getPhotoId()), createVisibility(Set.of()));
+    }
+
+    /** Photos that could be a category's cover, and whether they had to come from further down the tree. */
+    public record CoverCandidates(List<Photo> photos, boolean fromSubcategories) {}
+
+    /**
+     * The photos an anonymous visitor could see as this category's cover: its own, or if it has none of those,
+     * the ones in its public sub-categories. Landscape first, because the site crops covers wide.
+     */
+    @Transactional(readOnly = true)
+    public CoverCandidates getCoverCandidates(Category category)
+    {
+        Visibility visibility = createVisibility(Set.of());
+        Query query = getEntityManager().createQuery("select p from Photo p join p._categories c where c.categoryId = :categoryId order by p.filename");
+        query.setParameter("categoryId", category.getCategoryId());
+        List<Photo> photos = new ArrayList<>();
+        for (Photo photo : (List<Photo>) query.getResultList())
+        {
+            if (visibility.canSee(photo))
+            {
+                photos.add(photo);
+            }
+        }
+
+        boolean fromSubcategories = photos.isEmpty();
+        if (fromSubcategories)
+        {
+            photos = getPhotosInAllCategories(List.of(category.getCategoryId().longValue()), visibility);
+        }
+        // A stable sort, so each half stays in filename order
+        photos.sort(java.util.Comparator.comparing(photo -> photo.getWidth() <= photo.getHeight()));
+        return new CoverCandidates(photos, fromSubcategories);
+    }
+
     @Transactional(readOnly = true)
     public List<Category> getNewestCategories(int count, Visibility visibility)
     {

@@ -7,6 +7,7 @@
 package com.stampysoft.photoGallery.admin;
 
 import com.stampysoft.photoGallery.Category;
+import com.stampysoft.photoGallery.Photo;
 import com.stampysoft.photoGallery.Visibility;
 import com.stampysoft.photoGallery.CategoryNotFoundException;
 import com.stampysoft.util.IteratorBackedEnumeration;
@@ -61,6 +62,25 @@ public class CategoryTreeNode implements MutableTreeNode
             }
         }
         return _children;
+    }
+
+    /**
+     * Gives every loaded copy of this category the new cover. The tree holds its own instances, and
+     * {@link #setPrivate} and friends save them whole, so one left with the old cover would put it back.
+     */
+    synchronized void applyDefaultPhoto(Category category, Photo photo)
+    {
+        if (_category != null && _category.equals(category))
+        {
+            _category.setDefaultPhoto(photo);
+        }
+        if (_children != null)
+        {
+            for (CategoryTreeNode child : _children)
+            {
+                child.applyDefaultPhoto(category, photo);
+            }
+        }
     }
 
     public Enumeration<CategoryTreeNode> children()
