@@ -658,8 +658,9 @@ public class Photo implements Comparable<Photo>
                     }
                     else if (_focalLength == null && ("Focal Length".equals(name)))
                     {
-                        Float fl = parseFocalLength(desc);
-                        setFocalLength(fl);
+                        // The description is rounded to one decimal place, so prefer the value itself
+                        Float exact = directory.getFloatObject(tag.getTagType());
+                        setFocalLength(exact != null ? Float.valueOf((float) Math.rint(exact * 1000) / 1000f) : parseFocalLength(desc));
                     }
                     else if (_cameraModel == null && ("Model".equals(name) || "Camera Model Name".equals(name)))
                     {
