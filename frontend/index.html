@@ -2,6 +2,23 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Where /img/** redirects to in production, so that the connection is ready when the first image is -->
+    <link rel="preconnect" href="https://s3.us-west-2.amazonaws.com" />
+    <!-- Asks for the page's data now instead of after the bundle has downloaded and run. apiFetch() in
+         utils/urlHelpers.ts picks these up by URL; one it doesn't want is only a wasted request. -->
+    <script>
+      (function () {
+        var early = (window.__earlyFetches = {});
+        function start(url) {
+          early[url] = fetch(url, { credentials: 'include' });
+          // apiFetch's caller reports a failure. This only stops it also being logged as unhandled.
+          early[url].catch(function () {});
+        }
+        start('/api/categories');
+        var match = location.pathname.match(/^\/(category|photo)\/(\d+)/);
+        if (match) start('/api/' + match[1] + '/' + match[2]);
+      })();
+    </script>
     <link rel="icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <!-- When added to the home screen, launch fullscreen with no browser chrome -->
@@ -11,7 +28,8 @@
     <title>Josh Eckels</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Shown until React replaces it. Styled inline so that it doesn't depend on the stylesheet's contents. -->
+    <div id="root"><div style="padding: 40vh 0; text-align: center; font: 18px sans-serif; color: #666">Loading...</div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

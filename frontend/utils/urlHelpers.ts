@@ -46,6 +46,13 @@ export function getFilterUrl(categoryIds: number[]): string {
   return `/filter?cats=${categoryIds.join(",")}`;
 }
 
+declare global {
+  interface Window {
+    /** Requests index.html started before the bundle arrived, by URL. Each is used once. */
+    __earlyFetches?: Record<string, Promise<Response>>;
+  }
+}
+
 /**
  * A helper function to make API requests by adding a URL prefix automatically
  * and optionally accepting the fetch options.
@@ -55,6 +62,12 @@ export function getFilterUrl(categoryIds: number[]): string {
  */
 export function apiFetch(endpoint: string, options?: RequestInit): Promise<Response> {
   const url = `${BASE_API_URL}${endpoint}`;
+  const early = options ? undefined : window.__earlyFetches?.[url];
+  if (early) {
+    // A response body can only be read once, and a later request wants a current answer anyway
+    delete window.__earlyFetches![url];
+    return early;
+  }
   return fetch(url, {
     ...options,
     credentials: 'include'

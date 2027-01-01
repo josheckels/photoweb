@@ -93,6 +93,11 @@ function PhotoDetailInner() {
   const imgLoaded = currentPhoto !== undefined && loadedPhotoId === currentPhoto.id
   const imgRef = useRef<HTMLImageElement>(null)
 
+  // Opened from the category grid, so the browser already has this photo's thumbnail to show until the full image
+  // arrives. Only for the first photo: after that, the previous one stays on screen until the next is ready.
+  const [openedFromGrid] = useState(() => getCachedCategoryPhotos(categoryId) !== undefined)
+  const showThumbnail = openedFromGrid && loadedPhotoId === null
+
   // Mobile: metadata/categories/download collapse into a single options menu.
   const [showInfoMenu, setShowInfoMenu] = useState(false)
   // Close the menu when navigating to another photo or when the chrome hides.
@@ -466,7 +471,8 @@ function PhotoDetailInner() {
             ref={imgRef}
             src={getS3ImageUrl(currentPhoto, 1500) || "/placeholder.svg"}
             alt={currentPhoto.caption}
-            className="object-contain w-full h-full"
+            className="object-contain w-full h-full bg-contain bg-center bg-no-repeat"
+            style={showThumbnail ? { backgroundImage: `url("${getS3ImageUrl(currentPhoto, 750)}")` } : undefined}
             draggable={false}
             onLoad={() => setLoadedPhotoId(currentPhoto.id)}
             onError={() => setLoadedPhotoId(currentPhoto.id)}
