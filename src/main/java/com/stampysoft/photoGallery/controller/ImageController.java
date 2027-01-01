@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.File;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
@@ -175,9 +176,9 @@ public class ImageController extends AbstractController
 
         if (isS3())
         {
-            return redirect(presigner -> presigner.original(filename));
+            return redirect(presigner -> presigner.original(photo.getFilename()));
         }
-        return localFile(false, filename);
+        return localFile(false, photo.getFilename());
     }
 
     private boolean isS3()
@@ -245,7 +246,15 @@ public class ImageController extends AbstractController
             return misconfigured("photoweb.image.source is local but the image directories are unreadable", null);
         }
 
-        File file = new File(directory, filename);
+        // Both callers have already validated the filename. This keeps the method safe without relying on that.
+        Path root = Path.of(directory).toAbsolutePath().normalize();
+        Path path = root.resolve(filename).normalize();
+        if (!path.startsWith(root))
+        {
+            return ResponseEntity.notFound().build();
+        }
+
+        File file = path.toFile();
         if (!file.isFile())
         {
             return ResponseEntity.notFound().build();
