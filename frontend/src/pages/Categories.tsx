@@ -66,7 +66,7 @@ export default function CategoriesPage() {
         {sortedCategories.filter(function(x) { return x; } ).map((category) => (
           <div
             key={category.id}
-            className={`border rounded-lg overflow-hidden shadow-sm hover:shadow-md transition-shadow ${selected.has(category.id) ? "ring-2 ring-primary" : ""}`}
+            className={`border rounded-lg overflow-hidden shadow-xs hover:shadow-md transition-shadow ${selected.has(category.id) ? "ring-2 ring-primary" : ""}`}
           >
             <div className="flex flex-row">
               {/* Selection checkbox (toggles the category in the multi-select filter) */}

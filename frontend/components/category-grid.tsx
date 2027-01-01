@@ -26,7 +26,7 @@ export function CategoryGrid({ categories }: { categories: Category[] }) {
               />
             </div>
             {/* Fixed height caption container */}
-            <div className="p-2 h-[3rem] overflow-hidden font-bold caption">{category.description}</div>
+            <div className="p-2 h-12 overflow-hidden font-bold caption">{category.description}</div>
           </div>
         </Link>
       ))}

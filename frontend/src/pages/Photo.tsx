@@ -409,7 +409,7 @@ function PhotoDetailInner() {
     "hidden md:block absolute whitespace-nowrap rounded bg-black/80 text-white text-xs px-2 py-1 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
   // Keycap styling so an arrow-key hint clearly reads as a keyboard key
   const kbdClass =
-    "ml-1 inline-flex items-center justify-center min-w-[1.25rem] rounded border border-white/50 bg-white/20 px-1 py-0.5 text-[11px] font-sans leading-none"
+    "ml-1 inline-flex items-center justify-center min-w-5 rounded border border-white/50 bg-white/20 px-1 py-0.5 text-[11px] font-sans leading-none"
 
   return (
     // The viewer is fixed and fills the dynamic (visible) viewport, so it always
@@ -419,7 +419,7 @@ function PhotoDetailInner() {
     // toolbar retracts.
     <>
     <div
-      className="fixed inset-x-0 top-0 h-[100dvh] bg-white z-50 flex flex-col"
+      className="fixed inset-x-0 top-0 h-dvh bg-white z-50 flex flex-col"
       style={{
         paddingTop: 'env(safe-area-inset-top)',
       }}
@@ -440,7 +440,7 @@ function PhotoDetailInner() {
             aria-label="Back to category"
             onClick={(e) => { e.stopPropagation(); handleClose() }}
             onTouchEnd={(e) => e.stopPropagation()}
-            className="rounded-full bg-black/40 backdrop-blur-sm text-white ring-1 ring-white/40 shadow-lg hover:bg-black/70 hover:text-white"
+            className="rounded-full bg-black/40 backdrop-blur-xs text-white ring-1 ring-white/40 shadow-lg hover:bg-black/70 hover:text-white"
           >
             <Undo className="h-5 w-5"/>
           </Button>
@@ -453,7 +453,7 @@ function PhotoDetailInner() {
             aria-label="Home"
             onClick={(e) => e.stopPropagation()}
             onTouchEnd={(e) => e.stopPropagation()}
-            className="flex items-center transition-colors p-2 rounded-full bg-black/40 backdrop-blur-sm text-white ring-1 ring-white/40 shadow-lg hover:bg-black/70"
+            className="flex items-center transition-colors p-2 rounded-full bg-black/40 backdrop-blur-xs text-white ring-1 ring-white/40 shadow-lg hover:bg-black/70"
           >
             <Home className="h-5 w-5" />
           </Link>
@@ -476,7 +476,7 @@ function PhotoDetailInner() {
             render, overlaying the still-visible previous photo. */}
         {showNavSpinner && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
-            <div className="rounded-full bg-black/50 backdrop-blur-sm p-3 shadow-lg">
+            <div className="rounded-full bg-black/50 backdrop-blur-xs p-3 shadow-lg">
               <Loader2 className="h-6 w-6 text-white animate-spin" />
             </div>
           </div>
@@ -488,7 +488,7 @@ function PhotoDetailInner() {
             variant="ghost"
             size="icon"
             aria-label="Previous photo (left arrow key)"
-            className={`group absolute left-4 p-3 rounded-full bg-black/40 backdrop-blur-sm text-white ring-1 ring-white/40 shadow-lg hover:bg-black/70 hover:text-white transition-opacity duration-300 ${chromeVisibility}`}
+            className={`group absolute left-4 p-3 rounded-full bg-black/40 backdrop-blur-xs text-white ring-1 ring-white/40 shadow-lg hover:bg-black/70 hover:text-white transition-opacity duration-300 ${chromeVisibility}`}
             onClick={(e) => { e.stopPropagation(); handlePrevious() }}
             onTouchEnd={(e) => e.stopPropagation()}
           >
@@ -505,7 +505,7 @@ function PhotoDetailInner() {
             variant="ghost"
             size="icon"
             aria-label="Next photo (right arrow key)"
-            className={`group absolute right-4 p-3 rounded-full bg-black/40 backdrop-blur-sm text-white ring-1 ring-white/40 shadow-lg hover:bg-black/70 hover:text-white transition-opacity duration-300 ${chromeVisibility}`}
+            className={`group absolute right-4 p-3 rounded-full bg-black/40 backdrop-blur-xs text-white ring-1 ring-white/40 shadow-lg hover:bg-black/70 hover:text-white transition-opacity duration-300 ${chromeVisibility}`}
             onClick={(e) => { e.stopPropagation(); handleNext() }}
             onTouchEnd={(e) => e.stopPropagation()}
           >
@@ -525,7 +525,7 @@ function PhotoDetailInner() {
       <div
         className={
           isTouch
-            ? "absolute inset-x-0 bottom-0 z-10 pt-10 text-white bg-gradient-to-t from-black/70 via-black/30 to-transparent"
+            ? "absolute inset-x-0 bottom-0 z-10 pt-10 text-white bg-linear-to-t from-black/70 via-black/30 to-transparent"
             : "w-full text-black bg-white"
         }
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
@@ -533,7 +533,7 @@ function PhotoDetailInner() {
         <div className="max-w-6xl mx-auto">
           <div className={`flex items-center justify-between gap-3 px-4 w-full ${isTouch ? 'py-2' : 'py-1'}`}>
             {/* Caption - always visible */}
-            <p className={`text-sm font-medium flex-grow break-words ${isTouch ? '[text-shadow:0_1px_3px_rgba(0,0,0,0.7)]' : ''}`}>{currentPhoto.caption}</p>
+            <p className={`text-sm font-medium grow wrap-break-word ${isTouch ? '[text-shadow:0_1px_3px_rgba(0,0,0,0.7)]' : ''}`}>{currentPhoto.caption}</p>
 
             {/* Desktop: metadata / categories / download inline with hover popups */}
             <div className={`${isTouch ? 'hidden' : 'flex'} items-center gap-4 transition-opacity duration-300 ${chromeVisibility}`}>
@@ -648,7 +648,7 @@ function PhotoDetailInner() {
         Safari's toolbar; the viewer always covers it, so it's never seen. Only
         applied on touch devices (coarse pointer) so desktops get no stray
         scrollbar. */}
-    <div aria-hidden className="h-0 [@media(pointer:coarse)]:h-[150vh]" />
+    <div aria-hidden className="h-0 pointer-coarse:h-[150vh]" />
     </>
   )
 }

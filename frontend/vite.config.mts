@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import tsconfigPaths from 'vite-tsconfig-paths';
+import tailwindcss from '@tailwindcss/vite';
 import { resolve } from 'path';
 
 // What the Spring Boot server answers rather than the SPA. Forwarding these in development gives the browser one
@@ -12,11 +12,11 @@ const SERVER_PATHS = ['/api', '/img', '/unlock', '/rss', '/feed', '/categoryRSS'
 export default defineConfig({
   plugins: [
     react(),
-    tsconfigPaths(),
+    tailwindcss(),
   ],
   resolve: {
     alias: {
-      '@': resolve(__dirname, './'),
+      '@': resolve(import.meta.dirname, './'),
     },
   },
   server: {

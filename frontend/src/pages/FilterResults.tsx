@@ -117,7 +117,7 @@ function FilterResultsInner() {
           {Array.from({ length: 8 }).map((_, idx) => (
             <div key={idx} className="border rounded-sm overflow-hidden grayMatte animate-pulse">
               <div className="relative w-full pt-[75%] bg-gray-200" />
-              <div className="p-2 h-[3rem] bg-gray-100" />
+              <div className="p-2 h-12 bg-gray-100" />
             </div>
           ))}
         </div>

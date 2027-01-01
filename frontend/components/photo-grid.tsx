@@ -26,7 +26,7 @@ export function PhotoGrid({ photos, categoryId }: { photos: Photo[]; categoryId?
                       className="photoBorder object-contain absolute inset-0 m-auto w-full h-full"
                   />
                 </div>
-                <div className="p-2 h-[3rem] overflow-hidden caption">{photo.caption}</div>
+                <div className="p-2 h-12 overflow-hidden caption">{photo.caption}</div>
               </div>
             </Link>
         ))}
