@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS photo_face (
     -- variant detection happened to run against.
     x REAL, y REAL, w REAL, h REAL,
     detect_score       REAL,
-    embedding          vector(128) NOT NULL,
+    embedding          vector(128),  -- null for a face tagged by hand that detection could not make out
     model_version      TEXT NOT NULL,  -- makes a future model swap tractable
     person_category_id INT  REFERENCES category(category_id) ON DELETE SET NULL,
     confirmed          BOOLEAN NOT NULL DEFAULT FALSE,

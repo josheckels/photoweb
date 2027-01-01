@@ -212,7 +212,7 @@ This is a Spring Boot 4.2.1 photo gallery application with two distinct subsyste
 | `src/main/resources/application.properties` | Dev defaults (local PostgreSQL at `jdbc:postgresql://localhost/photo_gallery`) |
 | `src/main/resources/application-prod.properties` | Production overrides — **not read on the server**, which has its own `/opt/photoweb/application.properties`. See `SERVER.md`. |
 | `src/config.properties` | Legacy config: `PhotosDirectory`, `ResizedDirectory`, `PhotosURL`, `ResizedURL`, S3 settings (`S3Region`, `S3OriginalsBucket`, `S3ResizedBucket`, `S3KeyPrefix`), face tagging (`PeopleCategoryId`, `FaceModelsDirectory`, `PeopleExclusions`), publishing (`PublishHost`, `PublishKeyFile`, and the optional `Publish*` overrides in `PUBLISHING.md`), `SiteBaseURL` |
-| `src/main/resources/sql/*.sql` | Hand-run DDL and diagnostic queries (there are no migrations) |
+| `src/main/resources/sql/*.sql` | Hand-run DDL and diagnostic queries (there are no migrations). `createTables.sql` is the whole schema, for a new database |
 | `bin/server/server.env` | Everything the production server build needs. Gitignored; copy from `server.env.example`. See `SERVER.md`. |
 
 S3 uploads are disabled automatically if S3 config keys are missing from `src/config.properties`.
