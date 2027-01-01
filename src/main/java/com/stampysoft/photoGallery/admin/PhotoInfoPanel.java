@@ -20,6 +20,8 @@ import javax.imageio.ImageIO;
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.*;
+import java.awt.geom.AffineTransform;
+import java.awt.geom.Ellipse2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.*;
@@ -93,6 +95,32 @@ public class PhotoInfoPanel extends AbstractPanel
 
     /** Set when F2 had to switch the overlay on first: the selection is made once the boxes have been laid out. */
     private boolean _selectFaceWhenLoaded = false;
+
+    /** Whether the loupe is up: Option held down with the pointer over the photo. */
+    private boolean _loupeActive = false;
+
+    /** Where the pointer is over the preview, which is where the loupe is centred; null when it's elsewhere. */
+    private Point _loupePoint = null;
+
+    /**
+     * The loupe's magnification, as screen pixels per pixel of the original: 1 is actual pixels. Kept in those terms
+     * rather than relative to the preview so that a level chosen on one photo means the same on the next, whatever
+     * size each original is.
+     */
+    private double _loupeScale = 1.0;
+
+    /**
+     * The full-size original of the displayed photo, which the loupe reads from. Loaded the first time the loupe
+     * is wanted on a photo rather than with the preview, because it's tens of megabytes decoded and most photos
+     * are never zoomed into. Only the displayed photo's is kept.
+     */
+    private BufferedImage _original = null;
+
+    /** The photo {@link #_original} is for, or is being loaded for. */
+    private Photo _originalFor = null;
+
+    /** Set when the original couldn't be read, so the loupe falls back to the preview's source instead. */
+    private boolean _originalFailed = false;
 
     /** Where a drag that might be drawing a box started, in label coordinates, or null when there isn't one. */
     private Point _dragStart = null;
@@ -434,13 +462,18 @@ public class PhotoInfoPanel extends AbstractPanel
                     _photoLabel.requestFocusInWindow();
                     showFaceMenu(face, e.getX(), e.getY());
                 }
-                else if (canDrawBoxAt(e.getPoint()))
+                else if (_previewSource != null)
                 {
                     JPopupMenu menu = new JPopupMenu();
-                    JMenuItem tagItem = new JMenuItem("Tag person here...");
-                    tagItem.setToolTipText("For somebody whose face wasn't detected. Dragging a box around them does the same.");
-                    tagItem.addActionListener(event -> tagPersonAt(e.getPoint()));
-                    menu.add(tagItem);
+                    if (canDrawBoxAt(e.getPoint()))
+                    {
+                        JMenuItem tagItem = new JMenuItem("Tag person here...");
+                        tagItem.setToolTipText("For somebody whose face wasn't detected. Dragging a box around them does the same.");
+                        tagItem.addActionListener(event -> tagPersonAt(e.getPoint()));
+                        menu.add(tagItem);
+                        menu.addSeparator();
+                    }
+                    menu.add(createCopyImageItem());
                     menu.show(_photoLabel, e.getX(), e.getY());
                 }
             }
@@ -456,6 +489,7 @@ public class PhotoInfoPanel extends AbstractPanel
         });
 
         installFaceNavigationKeys(nextPhotoListener);
+        installLoupe();
 
         AdminModel.getModel().addFaceListener(new FaceListener()
         {
@@ -828,6 +862,238 @@ public class PhotoInfoPanel extends AbstractPanel
         });
     }
 
+    /** The loupe's diameter, in logical pixels, when the preview has room for it. */
+    private static final int LOUPE_DIAMETER = 320;
+
+    /** The least the loupe magnifies the preview by; any less and it isn't worth having in the way. */
+    private static final double MIN_LOUPE_ZOOM = 1.5;
+
+    /** The most it magnifies the original by, in screen pixels per original pixel. */
+    private static final double MAX_LOUPE_SCALE = 8.0;
+
+    /** How much one notch of the scroll wheel changes the magnification by. */
+    private static final double LOUPE_WHEEL_STEP = 1.15;
+
+    /** Room left around the lens for its shadow and outline when repainting just the part of the label it covers. */
+    private static final int LOUPE_PAINT_MARGIN = 8;
+
+    /**
+     * Holding Option over the preview brings up a magnifier centred on the pointer, cut from the full-size original
+     * rather than the resized copy the preview shows; the scroll wheel changes how far in it goes.
+     * <p>
+     * Option was chosen because it does nothing on its own in any of the fields focus is usually in - the caption,
+     * the category list - so the loupe works without first clicking on the photo, and a click would have meant a
+     * face. Key events only go to the focused component, so a key dispatcher watches for Option instead; the mouse
+     * events' own modifier state then corrects anything missed, like a release that happened in another window.
+     */
+    private void installLoupe()
+    {
+        MouseAdapter mouse = new MouseAdapter()
+        {
+            @Override
+            public void mouseEntered(MouseEvent e)
+            {
+                moveLoupe(e.getPoint(), e.isAltDown());
+            }
+
+            @Override
+            public void mouseMoved(MouseEvent e)
+            {
+                moveLoupe(e.getPoint(), e.isAltDown());
+            }
+
+            @Override
+            public void mouseDragged(MouseEvent e)
+            {
+                moveLoupe(e.getPoint(), e.isAltDown());
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e)
+            {
+                moveLoupe(null, false);
+            }
+
+            @Override
+            public void mouseWheelMoved(MouseWheelEvent e)
+            {
+                if (_loupeActive)
+                {
+                    adjustLoupeScale(Math.pow(LOUPE_WHEEL_STEP, -e.getPreciseWheelRotation()));
+                }
+                else
+                {
+                    // A component with a wheel listener swallows the wheel for everything above it, so pass it on
+                    Container parent = _photoLabel.getParent();
+                    if (parent != null)
+                    {
+                        parent.dispatchEvent(SwingUtilities.convertMouseEvent(_photoLabel, e, parent));
+                    }
+                }
+            }
+        };
+        _photoLabel.addMouseListener(mouse);
+        _photoLabel.addMouseMotionListener(mouse);
+        _photoLabel.addMouseWheelListener(mouse);
+
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(e -> {
+            if (e.getKeyCode() == KeyEvent.VK_ALT)
+            {
+                if (e.getID() == KeyEvent.KEY_PRESSED && _loupePoint != null && _photoLabel.isShowing())
+                {
+                    setLoupeActive(true);
+                }
+                else if (e.getID() == KeyEvent.KEY_RELEASED)
+                {
+                    setLoupeActive(false);
+                }
+            }
+            // Never consumed: Option still means whatever else it means to the focused component
+            return false;
+        });
+    }
+
+    private void moveLoupe(Point point, boolean altDown)
+    {
+        Point old = _loupePoint;
+        _loupePoint = point;
+        if (_loupeActive && altDown && point != null)
+        {
+            repaintLoupe(old);
+            repaintLoupe(point);
+        }
+        else
+        {
+            // Turning off repaints where the lens is now, which isn't where it was drawn if the pointer moved too
+            if (_loupeActive)
+            {
+                repaintLoupe(old);
+            }
+            setLoupeActive(altDown && point != null);
+        }
+    }
+
+    private void setLoupeActive(boolean active)
+    {
+        if (active && (_displayedPhoto == null || _photoLabel.getIcon() == null))
+        {
+            active = false;
+        }
+        if (active == _loupeActive)
+        {
+            return;
+        }
+        _loupeActive = active;
+        if (active)
+        {
+            ensureOriginalLoaded();
+        }
+        // The lens is the pointer while it's up; an arrow in the middle of it would cover what it's there to show
+        _photoLabel.setCursor(active ? getBlankCursor() : null);
+        repaintLoupe(_loupePoint);
+    }
+
+    private void adjustLoupeScale(double factor)
+    {
+        Icon icon = _photoLabel.getIcon();
+        if (icon == null)
+        {
+            return;
+        }
+        // The floor is in terms of the preview, so it's turned into a scale here; the ceiling wins on a photo so
+        // small that the two cross
+        double minScale = MIN_LOUPE_ZOOM / getActualPixelsZoom(icon);
+        _loupeScale = Math.min(MAX_LOUPE_SCALE, Math.max(minScale, _loupeScale * factor));
+        repaintLoupe(_loupePoint);
+    }
+
+    /** Starts reading the displayed photo's original in the background, unless it's already loaded or loading. */
+    private void ensureOriginalLoaded()
+    {
+        final Photo photo = _displayedPhoto;
+        if (photo == null || photo.equals(_originalFor))
+        {
+            return;
+        }
+        _originalFor = photo;
+        Thread thread = new Thread(() -> {
+            BufferedImage image = null;
+            try
+            {
+                File file = new File(PhotoOperations.getPhotoOperations().toURI(photo.getOriginalDimensions().getURI()));
+                image = ImageIO.read(file);
+            }
+            catch (IOException | RuntimeException e)
+            {
+                // Not worth a dialog: the loupe carries on from the resized copy, and says so
+                System.err.println("Couldn't read the original of " + photo.getFilename() + " for the loupe: " + e);
+            }
+            final BufferedImage loaded = image;
+            SwingUtilities.invokeLater(() -> {
+                // Ignore a load that finished after the photo changed
+                if (photo.equals(_originalFor))
+                {
+                    _original = loaded;
+                    _originalFailed = loaded == null;
+                    repaintLoupe(_loupePoint);
+                }
+            });
+        }, "Loupe original loader");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /**
+     * How much the preview has to be magnified for the original to show at actual pixels - one pixel of the
+     * original per pixel of the screen.
+     */
+    private double getActualPixelsZoom(Icon icon)
+    {
+        int originalWidth = _displayedPhoto == null ? 0 : _displayedPhoto.getWidth();
+        if (originalWidth <= 0 && _previewSource != null)
+        {
+            originalWidth = _previewSource.getWidth();
+        }
+        double deviceScale = HiDpi.getDeviceScale(_photoLabel);
+        return originalWidth / (icon.getIconWidth() * deviceScale);
+    }
+
+    /** How much the loupe magnifies the preview by right now. */
+    private double getLoupeZoom(Icon icon)
+    {
+        return Math.max(MIN_LOUPE_ZOOM, _loupeScale * getActualPixelsZoom(icon));
+    }
+
+    private int getLoupeDiameter()
+    {
+        int room = (int) (Math.min(_photoLabel.getWidth(), _photoLabel.getHeight()) * 0.6);
+        return Math.max(120, Math.min(LOUPE_DIAMETER, room));
+    }
+
+    private void repaintLoupe(Point point)
+    {
+        if (point == null)
+        {
+            return;
+        }
+        int diameter = getLoupeDiameter();
+        Rectangle bounds = new Rectangle(point.x - diameter / 2, point.y - diameter / 2, diameter, diameter);
+        bounds.grow(LOUPE_PAINT_MARGIN, LOUPE_PAINT_MARGIN);
+        _photoLabel.repaint(bounds);
+    }
+
+    private static Cursor _blankCursor = null;
+
+    private static Cursor getBlankCursor()
+    {
+        if (_blankCursor == null)
+        {
+            BufferedImage empty = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+            _blankCursor = Toolkit.getDefaultToolkit().createCustomCursor(empty, new Point(0, 0), "blank");
+        }
+        return _blankCursor;
+    }
+
     /**
      * Moves the keyboard onto the preview and picks a face to start from.
      * <p>
@@ -1075,6 +1341,83 @@ public class PhotoInfoPanel extends AbstractPanel
     }
 
     /**
+     * Copies the photo to the clipboard as the resized copy the preview was scaled from - 1400 or 2100 pixels on
+     * the long edge, without the face outlines, which were only ever drawn onto the preview.
+     */
+    private JMenuItem createCopyImageItem()
+    {
+        JMenuItem item = new JMenuItem("Copy Image");
+        item.addActionListener(e -> {
+            BufferedImage image = _previewSource;
+            if (image == null)
+            {
+                return;
+            }
+            try
+            {
+                ByteArrayOutputStream png = new ByteArrayOutputStream();
+                ImageIO.write(image, "png", png);
+                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new PngSelection(png.toByteArray()), null);
+            }
+            catch (IOException | IllegalStateException ex)
+            {
+                handleException(ex);
+            }
+        });
+        return item;
+    }
+
+    /**
+     * A PNG on the clipboard, handed over as encoded bytes rather than as a java.awt.Image.
+     * <p>
+     * DataFlavor.imageFlavor is what you'd reach for, and on macOS it's broken: the JDK writes TIFF bytes under the
+     * pasteboard's PNG type, so anything that believes the label - Google Docs, any browser - rejects the paste as
+     * an invalid image, and some apps fall back to a posterized conversion. Offering only real PNG bytes under the
+     * native PNG type fixes that, and macOS derives correct JPEG and TIFF versions from it for apps that want those.
+     */
+    private record PngSelection(byte[] png) implements java.awt.datatransfer.Transferable
+    {
+        private static final java.awt.datatransfer.DataFlavor PNG_FLAVOR = createPngFlavor();
+
+        private static java.awt.datatransfer.DataFlavor createPngFlavor()
+        {
+            // An InputStream flavor reaches the pasteboard as the bytes it supplies, untouched, once it's mapped
+            // onto the native type
+            java.awt.datatransfer.DataFlavor flavor = new java.awt.datatransfer.DataFlavor("image/png;class=java.io.InputStream", "PNG image");
+            if (java.awt.datatransfer.SystemFlavorMap.getDefaultFlavorMap() instanceof java.awt.datatransfer.SystemFlavorMap map)
+            {
+                map.addUnencodedNativeForFlavor(flavor, "PNG");
+                map.addFlavorForUnencodedNative("PNG", flavor);
+            }
+            return flavor;
+        }
+
+        @Override
+        public java.awt.datatransfer.DataFlavor[] getTransferDataFlavors()
+        {
+            return new java.awt.datatransfer.DataFlavor[]{PNG_FLAVOR};
+        }
+
+        @Override
+        public boolean isDataFlavorSupported(java.awt.datatransfer.DataFlavor flavor)
+        {
+            return PNG_FLAVOR.equals(flavor);
+        }
+
+        @Override
+        public Object getTransferData(java.awt.datatransfer.DataFlavor flavor)
+                throws java.awt.datatransfer.UnsupportedFlavorException
+        {
+            if (!isDataFlavorSupported(flavor))
+            {
+                throw new java.awt.datatransfer.UnsupportedFlavorException(flavor);
+            }
+            // A fresh stream each time, since the system may ask more than once
+            return new ByteArrayInputStream(png);
+        }
+    }
+
+    /**
      * Shows the face menu at a point in the label, from a click or from the keyboard.
      * <p>
      * The popup takes focus while it's up, so it's handed back to the preview afterwards - otherwise choosing an
@@ -1083,6 +1426,11 @@ public class PhotoInfoPanel extends AbstractPanel
     private void showFaceMenu(PhotoFace face, int x, int y)
     {
         JPopupMenu menu = buildFaceMenu(face);
+        if (_previewSource != null)
+        {
+            menu.addSeparator();
+            menu.add(createCopyImageItem());
+        }
         menu.addPopupMenuListener(new javax.swing.event.PopupMenuListener()
         {
             @Override
@@ -1144,6 +1492,9 @@ public class PhotoInfoPanel extends AbstractPanel
             _selectedFaceId = null;
             _zoomDismissed = false;
             clearDrawnBox();
+            _original = null;
+            _originalFor = null;
+            _originalFailed = false;
         }
         _displayedPhoto = photo;
         _faceBoxes = java.util.List.of();
@@ -1914,6 +2265,11 @@ public class PhotoInfoPanel extends AbstractPanel
             {
                 paintDrawnBox(g, origin);
             }
+            // Last, so it's over the zoom and the names as well as the photo
+            if (_loupeActive)
+            {
+                drawLoupe(g, origin);
+            }
         }
 
         private void paintDrawnBox(Graphics g, Point origin)
@@ -1975,6 +2331,105 @@ public class PhotoInfoPanel extends AbstractPanel
             {
                 graphics.dispose();
             }
+        }
+
+        /**
+         * The magnifier, centred on the pointer. It's cut from the original when that's loaded and from the resized
+         * copy until then, which is the same picture with less in it - coordinates are taken as fractions of the
+         * image so either works. Whatever of the lens falls past the photo's edge is left dark.
+         */
+        private void drawLoupe(Graphics g, Point origin)
+        {
+            Point point = _loupePoint;
+            Icon icon = getIcon();
+            BufferedImage source = _original != null ? _original : _previewSource;
+            if (point == null || icon == null || source == null || icon.getIconWidth() <= 0 || icon.getIconHeight() <= 0)
+            {
+                return;
+            }
+
+            int diameter = getLoupeDiameter();
+            double zoom = getLoupeZoom(icon);
+            // Source pixels per logical pixel of the lens
+            double perPixel = source.getWidth() / (icon.getIconWidth() * zoom);
+            double centreX = (point.x - origin.x) / (double) icon.getIconWidth() * source.getWidth();
+            double centreY = (point.y - origin.y) / (double) icon.getIconHeight() * source.getHeight();
+            double half = diameter / 2.0 * perPixel;
+
+            double left = point.x - diameter / 2.0;
+            double top = point.y - diameter / 2.0;
+            Ellipse2D lens = new Ellipse2D.Double(left, top, diameter, diameter);
+
+            Graphics2D graphics = (Graphics2D) g.create();
+            try
+            {
+                graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+
+                graphics.setColor(new Color(0, 0, 0, 90));
+                graphics.fill(new Ellipse2D.Double(left + 3, top + 3, diameter, diameter));
+                graphics.setColor(new Color(30, 30, 30));
+                graphics.fill(lens);
+
+                // Only the part of the source under the lens is drawn - a sub-image shares the original's pixels, so
+                // this costs nothing - and it's placed with an exact transform: rounding its corners to whole source
+                // pixels would shift the picture by several screen pixels at high magnification.
+                int sourceLeft = (int) Math.max(0, Math.floor(centreX - half) - 1);
+                int sourceTop = (int) Math.max(0, Math.floor(centreY - half) - 1);
+                int sourceRight = (int) Math.min(source.getWidth(), Math.ceil(centreX + half) + 1);
+                int sourceBottom = (int) Math.min(source.getHeight(), Math.ceil(centreY + half) + 1);
+                if (sourceRight > sourceLeft && sourceBottom > sourceTop)
+                {
+                    double scale = 1 / perPixel;
+                    AffineTransform placement = new AffineTransform();
+                    placement.translate(left + (sourceLeft - (centreX - half)) * scale,
+                            top + (sourceTop - (centreY - half)) * scale);
+                    placement.scale(scale, scale);
+
+                    Shape clip = graphics.getClip();
+                    graphics.clip(lens);
+                    graphics.drawImage(source.getSubimage(sourceLeft, sourceTop,
+                            sourceRight - sourceLeft, sourceBottom - sourceTop), placement, null);
+                    graphics.setClip(clip);
+                }
+
+                // Dark underneath, light on top, as for the selection ring, so the rim shows on any photo
+                graphics.setStroke(new BasicStroke(4f));
+                graphics.setColor(new Color(0, 0, 0, 130));
+                graphics.draw(lens);
+                graphics.setStroke(new BasicStroke(2f));
+                graphics.setColor(Color.WHITE);
+                graphics.draw(lens);
+
+                drawLoupeCaption(graphics, point, diameter, icon);
+            }
+            finally
+            {
+                graphics.dispose();
+            }
+        }
+
+        /** The magnification, and whether the full-size original is what's being shown yet. */
+        private void drawLoupeCaption(Graphics2D graphics, Point point, int diameter, Icon icon)
+        {
+            String caption = Math.round(getLoupeZoom(icon) / getActualPixelsZoom(icon) * 100) + "%";
+            if (_original == null)
+            {
+                caption += _originalFailed ? " · original unavailable" : " · loading full size…";
+            }
+            Font font = getFont().deriveFont(Font.PLAIN, 11f);
+            FontMetrics metrics = getFontMetrics(font);
+            int width = metrics.stringWidth(caption) + 12;
+            int height = metrics.getHeight() + 2;
+            int x = point.x - width / 2;
+            int y = point.y + diameter / 2 - height - 10;
+
+            graphics.setColor(new Color(0, 0, 0, 150));
+            graphics.fillRoundRect(x, y, width, height, height, height);
+            graphics.setFont(font);
+            graphics.setColor(Color.WHITE);
+            graphics.drawString(caption, x + 6, y + 1 + metrics.getAscent());
         }
 
         /** Puts the selected face back as it is in the photo, over whatever names were drawn across it. */
