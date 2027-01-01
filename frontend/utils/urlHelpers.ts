@@ -1,16 +1,13 @@
 import {Photo} from "@/utils/Types";
 
-const SERVER_ORIGIN = typeof window !== "undefined"
-    ? `${window.location.protocol}//${window.location.hostname}${(window.location.port === '8080' || window.location.port === '3000') ? ':8080' :''}`
-    : "http://localhost:8080"
-
-const BASE_API_URL = `${SERVER_ORIGIN}/api`;
+// Always the origin the page came from: in development, Vite forwards these to the server (see vite.config.mts).
+const BASE_API_URL = "/api";
 
 // Images used to be fetched straight from two public S3 buckets, which meant a photo the API was
 // hiding was still reachable by anyone who guessed its filename. They now go through the server,
 // which applies the same visibility rule it applies to the JSON. See PROXY.md.
-const RESIZED_BASE_URL = `${SERVER_ORIGIN}/img/r/`;
-const FULL_SIZE_BASE_URL = `${SERVER_ORIGIN}/img/o/`;
+const RESIZED_BASE_URL = "/img/r/";
+const FULL_SIZE_BASE_URL = "/img/o/";
 const RESIZED_REGEX = /\d+-\d+x\d+.*/;
 
 /**

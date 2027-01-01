@@ -23,8 +23,13 @@ mvn spring-boot:run -Dspring-boot.run.arguments="--photoweb.admin.enabled=true"
 
 The main class is `com.stampysoft.photoGallery.admin.PhotoGalleryApp`. There are no automated tests.
 
-For frontend work, run the server and then `npm run dev` in `frontend/`, which serves the SPA on port 3000 with live
-reload against the API on 8080. Stop it before running a full `mvn package`, which reinstalls `node_modules`.
+For frontend work, run the server and then `npm run dev` in `frontend/` (after `npm ci`, the first time), which serves
+the SPA on port 3000 with live reload and forwards the server's paths to 8080. **A new server endpoint outside `/api` and
+`/img` must be added to `SERVER_PATHS` in `frontend/vite.config.mts`**, or development serves the SPA in its place. Stop
+Vite before running a full `mvn package`, which reinstalls `node_modules`.
+
+Shared IntelliJ run configurations are in `.run/`: *Dev (server + Vite)* for everyday work, its two halves, and *Build
+jar*. That folder is in git and the repo is public, so never put credentials in one.
 
 ## Architecture Overview
 

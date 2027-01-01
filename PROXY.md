@@ -198,7 +198,7 @@ have to share a principal.
 |---|---|
 | `controller/ImageController.java` (new) | `/img/r/**` and `/img/o/**`; the rule above; local-file or presigned-redirect by config. |
 | `PhotoOperations` | Expose the two id queries behind one cached `restrictedPhotoIds()`. `getOptOutHiddenPhotoIds()` is private today; the private-photo half is a new `select p.photoId from Photo p where p._private = true`. |
-| `config/CorsConfig.java` | Currently maps `/api/**` only. The dev SPA on `:3000` fetching a download from `:8080` needs `/img/**` added; `<img src>` does not, but the download path does. |
+| `config/CorsConfig.java` | Since removed: Vite forwards `/img/**` and the rest to `:8080`, so development has a single origin too. |
 | `frontend/utils/urlHelpers.ts:62-79` | `getS3ImageUrl` and `getOriginalS3ImageUrl` point at `/img/r/…` and `/img/o/{id}/…` instead of the two hardcoded S3 hosts. Same `RESIZED_REGEX` branch. |
 | `frontend/src/pages/Photo.tsx:262` | `credentials: 'omit'` → `'include'`. Better still, drop the blob dance for a plain `<a href>` and let the endpoint set `Content-Disposition: attachment`. |
 | S3 | Remove public-read from `photo.jeckels.com` and `resized.jeckels.com`. Presigned URLs work against a private bucket; nothing else has to change. |
