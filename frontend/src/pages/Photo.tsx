@@ -603,7 +603,7 @@ function PhotoDetailInner() {
                     className="fixed inset-0 z-40"
                     onClick={(e) => { e.stopPropagation(); setShowInfoMenu(false); scheduleHide() }}
                   />
-                  <div className="absolute bottom-full right-0 mb-2 w-72 max-h-[60vh] overflow-y-auto rounded-lg bg-white shadow-lg z-50">
+                  <div className="absolute bottom-full right-0 mb-2 w-72 max-h-[60vh] overflow-y-auto rounded-lg bg-white text-gray-900 shadow-lg z-50">
                     {currentPhoto.metadata && (
                       <div>
                         <h3 className="font-medium text-gray-900 bg-gray-200 px-4 py-2">Metadata</h3>
