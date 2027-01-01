@@ -83,6 +83,10 @@ public class Photo implements Comparable<Photo>
                     referencedColumnName = "photo_id"   // referenced column in other entity
             )
     )
+    // Serializing a category reads every one of its photos' tags, which without this is a select per photo - 900 for
+    // the largest. Here rather than as Hibernate's default_batch_fetch_size, because batching Category's own
+    // collections is a loss: reading one category's children would load those of every other category in the session.
+    @BatchSize(size = 100)
     private Set<Category> _categories;
     @Column(name = "private")
     private boolean _private;

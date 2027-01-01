@@ -12,6 +12,7 @@ import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.Query;
 import org.springframework.stereotype.Repository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URI;
@@ -81,8 +82,11 @@ public class PhotoOperations
      * {@link Visibility} costs an opt-out scan every time. Nothing about the rule changes here: a photo in the
      * set still goes through {@link #getPhoto} and {@link Visibility#canSee(Photo)} exactly as before. This is
      * only a way of not asking a question whose answer is already known. See PROXY.md.
+     * <p>
+     * {@code SUPPORTS} rather than a transaction of its own, because nearly every call is answered from memory and
+     * starting one takes a pooled connection just to hand it back.
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
     public Set<Integer> getRestrictedPhotoIds()
     {
         Restricted cached = _restrictedPhotoIds;
@@ -293,6 +297,7 @@ public class PhotoOperations
         return visible((List<Category>) query.getResultList(), visibility);
     }
 
+    @Transactional(readOnly = true)
     public Category getCategoryByCategoryId(Long categoryId, Visibility visibility)
     {
         Query query = getEntityManager().createQuery("from Category where categoryId " + (categoryId == null ? "IS NULL" : "= :categoryId ") + privateClause(visibility) + " order by description ");
@@ -306,6 +311,7 @@ public class PhotoOperations
         return visible.isEmpty() ? null : visible.get(0);
     }
 
+    @Transactional(readOnly = true)
     public List<Category> getRootCategories(Visibility visibility)
     {
         Query query = getEntityManager().createQuery("from Category where parentCategory is null " + privateClause(visibility) + "order by description ");
@@ -324,6 +330,7 @@ public class PhotoOperations
         return visible((List<Category>) query.getResultList(), visibility);
     }
 
+    @Transactional(readOnly = true)
     public List<Category> getNewestCategories(int count, Visibility visibility)
     {
         Query query = getEntityManager().createQuery("from Category " + (visibility.isOwner() ? "" : " where _private = false ") + " order by createdOn desc ");
@@ -341,6 +348,7 @@ public class PhotoOperations
         return result;
     }
 
+    @Transactional(readOnly = true)
     public Photo getPhoto(Long photoId, Visibility visibility)
     {
         Query query = getEntityManager().createQuery("from Photo where photoId = :photoId");
