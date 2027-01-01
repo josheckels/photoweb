@@ -10,6 +10,7 @@ import { getCachedCategoryPhotos, loadCategoryPhotos } from "@/utils/categoryPho
 import { Photo } from "@/utils/Types";
 import CategoryBreadcrumb from "@/components/recursive_category";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { RETURN_TO_CATEGORY } from "@/hooks/use-category-scroll";
 
 // How long a navigation may take before we surface a "working" indicator. Fast
 // (cached/preloaded) navigations resolve well under this, so no spinner flashes.
@@ -254,7 +255,7 @@ function PhotoDetailInner() {
 
   const handleClose = () => {
     if (categoryId) {
-      navigate(getCategoryUrl(categoryId))
+      navigate(getCategoryUrl(categoryId), { state: RETURN_TO_CATEGORY })
     } else {
       navigate("/")
     }

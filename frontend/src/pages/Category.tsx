@@ -8,6 +8,7 @@ import { PhotoGrid } from "@/components/photo-grid";
 import { useCategories } from "@/src/context/CategoryProvider";
 import CategoryBreadcrumb from "@/components/recursive_category";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { useCategoryScroll } from "@/hooks/use-category-scroll";
 
 function CategoryPageInner() {
   const params = useParams();
@@ -32,6 +33,8 @@ function CategoryPageInner() {
       }
     }
   }
+
+  const rememberScroll = useCategoryScroll(categoryId, category !== null && photos !== null)
 
   const subcategories = category?.subcategories
     ? [...category.subcategories].sort((a, b) => a.description.localeCompare(b.description))
@@ -128,7 +131,7 @@ usePageTitle(category ? category.description : "Category");
       {photos && photos.length > 0 && (
         <>
           <h2 className="text-2xl font-semibold mb-4">Photos</h2>
-          <PhotoGrid photos={photos} categoryId={category.id} />
+          <PhotoGrid photos={photos} categoryId={category.id} onPhotoClick={rememberScroll} />
         </>
       )}
 
