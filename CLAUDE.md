@@ -44,7 +44,8 @@ This is a Spring Boot 3.4.4 photo gallery application with two distinct subsyste
 - `Category` and `Photo` carry `@BatchSize(size = 100)`, and it matters: `Category.parentCategory` and `defaultPhoto` are
   eager `@ManyToOne`s, so without it loading every category was ~1,450 selects. `PeopleService.getAllPeople()` does
   that load, and the admin calls it on the Swing thread whenever a face is named.
-- `SequenceSynchronizer` runs on startup to sync PostgreSQL sequences after manual imports
+- `SequenceSynchronizer` runs on startup to move PostgreSQL sequences up past the ids in use, after manual imports. It
+  never moves one back: a reused photo id would collide with the old photo's year-long cached images
 
 ### Face Tagging (`com.stampysoft.photoGallery.faces`)
 - Detects faces locally with OpenCV (YuNet + SFace), stores 128-dim embeddings in Postgres via
