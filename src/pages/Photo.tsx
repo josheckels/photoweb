@@ -6,6 +6,7 @@ import { useCategories } from "@/src/context/CategoryProvider";
 import { Button } from "@/components/button"
 import { PhotoMetadataPopup, PhotoMetadataDetails } from "@/components/photo-metadata-popup"
 import {apiFetch, getS3ImageUrl, getPhotoUrl, getCategoryUrl, getOriginalS3ImageUrl} from "@/utils/urlHelpers";
+import { getCachedCategoryPhotos, loadCategoryPhotos } from "@/utils/categoryPhotos";
 import { Photo } from "@/utils/Types";
 import CategoryBreadcrumb from "@/components/recursive_category";
 import { usePageTitle } from "@/hooks/use-page-title";
@@ -33,10 +34,13 @@ function PhotoDetailInner() {
   const [categoryPhotos, setCategoryPhotos] = useState<Photo[]>([])
 
   const [currentPhoto, setCurrentPhoto] = useState<Photo | undefined>()
-  const [isFirstPhoto, setIsFirstPhoto] = useState<boolean>(false)
-  const [isLastPhoto, setIsLastPhoto] = useState<boolean>(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  // Where this photo falls in its category. Not being in one hides both arrows.
+  const currentIndex = categoryPhotos.findIndex((p) => p.id === photoId)
+  const isFirstPhoto = currentIndex <= 0
+  const isLastPhoto = currentIndex === -1 || currentIndex === categoryPhotos.length - 1
 
   // Set the page title based on photo caption when available
   usePageTitle(currentPhoto ? (currentPhoto.caption || '[Uncaptioned]') : "Photo Detail");
@@ -82,9 +86,10 @@ function PhotoDetailInner() {
   // Clear any pending hide timer on unmount
   useEffect(() => clearHideTimer, [clearHideTimer])
 
-  // Track whether the currently-selected photo's image has finished rendering.
-  // Reset when we start loading a new photo (see the fetch effect below).
-  const [imgLoaded, setImgLoaded] = useState(false)
+  // Which photo's image has finished rendering. Kept as an id so that it stops
+  // matching, with nothing to reset, as soon as another photo is selected.
+  const [loadedPhotoId, setLoadedPhotoId] = useState<number | null>(null)
+  const imgLoaded = currentPhoto !== undefined && loadedPhotoId === currentPhoto.id
   const imgRef = useRef<HTMLImageElement>(null)
 
   // Mobile: metadata/categories/download collapse into a single options menu.
@@ -138,70 +143,91 @@ function PhotoDetailInner() {
   // finish loading before React attaches onLoad, so that event never fires.
   // Detect an already-complete image after each render to clear the indicator.
   useEffect(() => {
-    if (imgRef.current?.complete) {
-      setImgLoaded(true)
+    if (currentPhoto && imgRef.current?.complete) {
+      setLoadedPhotoId(currentPhoto.id)
     }
   }, [currentPhoto])
 
+  // Once this photo is up, fetch the ones either side so that stepping to them is instant
   useEffect(() => {
+    if (!imgLoaded || currentIndex === -1) return
+    for (const neighbor of [categoryPhotos[currentIndex + 1], categoryPhotos[currentIndex - 1]]) {
+      if (neighbor) new Image().src = getS3ImageUrl(neighbor, 1500)
+    }
+  }, [imgLoaded, currentIndex, categoryPhotos])
+
+  useEffect(() => {
+    if (!photoId) {
+      setError("No photo ID provided")
+      setLoading(false)
+      return
+    }
+
+    setError(null)
+
+    // Arriving from the category, or stepping through it: everything is already here
+    const cachedPhotos = getCachedCategoryPhotos(categoryId)
+    const cachedPhoto = cachedPhotos?.find((p) => p.id === photoId)
+    if (cachedPhotos && cachedPhoto) {
+      setCategoryPhotos(cachedPhotos)
+      setCurrentPhoto(cachedPhoto)
+      setLoading(false)
+      return
+    }
+
+    // Set when another photo is selected, so that a slow response can't replace a newer one
+    let stale = false
     const fetchData = async () => {
-      if (!photoId) {
-        setError("No photo ID provided")
-        setLoading(false)
-        return
-      }
-      
       try {
         setLoading(true)
-        setImgLoaded(false)
-
-        // Fetch the current photo
-        const photoResponse = await apiFetch(`/photo/${photoId}`, undefined)
-        if (!photoResponse.ok) {
-          if (photoResponse.status === 404) {
-            throw new Error("Photo not found")
-          }
-          throw new Error("Failed to fetch photo")
-        }
-        const photoData = await photoResponse.json()
-        setCurrentPhoto(photoData)
 
         // Surrounding photos for prev/next navigation only exist when we arrived from a category.
-        // When viewing a photo without a category context (e.g. /photo/:photoId from the filter
-        // results), skip the category fetch and simply show the single photo with no arrows.
-        let categoryPhotos: Photo[] = [];
-        if (categoryId) {
-          // Only try to access the category if it exists in the categories array
-          // This prevents errors during client-side navigation when categories might not be loaded yet
-          let category = categories && categories[categoryId] ? categories[categoryId] : null;
-
-          if (!category || !category.photos) {
-            // Fetch all photos for the category
-            const categoryResponse = await apiFetch(`/category/${categoryId}`)
-            if (!categoryResponse.ok) {
-              throw new Error("Failed to fetch photos")
-            }
-            category = await categoryResponse.json()
+        // A photo without one (e.g. /photo/:photoId from the filter results) is shown with no arrows.
+        const photos = categoryId ? await loadCategoryPhotos(categoryId) : []
+        let photo = photos.find((p) => p.id === photoId)
+        if (!photo) {
+          const response = await apiFetch(`/photo/${photoId}`)
+          if (!response.ok) {
+            throw new Error(response.status === 404 ? "Photo not found" : "Failed to fetch photo")
           }
-          categoryPhotos = category?.photos || [];
+          photo = await response.json() as Photo
         }
-        setCategoryPhotos(categoryPhotos)
-
-        // Check if first or last photo in category (an empty set hides both arrows)
-        const currentIndex = categoryPhotos.findIndex((p: any) => p.id === Number(photoId))
-        setIsFirstPhoto(currentIndex <= 0)
-        setIsLastPhoto(currentIndex === -1 || currentIndex === categoryPhotos.length - 1)
+        if (stale) return
+        setCategoryPhotos(photos)
+        setCurrentPhoto(photo)
       } catch (err) {
+        if (stale) return
         setError("Error loading photo. Please try again later.")
         console.error(err)
       } finally {
-        setLoading(false)
+        if (!stale) setLoading(false)
       }
     }
 
     fetchData()
-  }, [photoId, categoryId, categories])
-  
+    return () => { stale = true }
+  }, [photoId, categoryId])
+
+  const handlePrevious = useCallback(() => {
+    if (isFirstPhoto) return
+
+    const currentIndex = categoryPhotos.findIndex((p) => p.id === Number(photoId))
+    if (currentIndex > 0) {
+      const prevPhoto = categoryPhotos[currentIndex - 1]
+      navigate(getPhotoUrl(prevPhoto.id, categoryId))
+    }
+  }, [isFirstPhoto, categoryPhotos, photoId, categoryId, navigate])
+
+  const handleNext = useCallback(() => {
+    if (isLastPhoto) return
+
+    const currentIndex = categoryPhotos.findIndex((p) => p.id === Number(photoId))
+    if (currentIndex < categoryPhotos.length - 1) {
+      const nextPhoto = categoryPhotos[currentIndex + 1]
+      navigate(getPhotoUrl(nextPhoto.id, categoryId))
+    }
+  }, [isLastPhoto, categoryPhotos, photoId, categoryId, navigate])
+
   // Separate useEffect for keyboard event listeners to ensure they have access to the latest state
   useEffect(() => {
     // Only set up keyboard navigation when data is loaded and not in error state
@@ -224,27 +250,7 @@ function PhotoDetailInner() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [loading, error, currentPhoto, revealChrome]);
-
-  const handlePrevious = useCallback(() => {
-    if (isFirstPhoto) return
-
-    const currentIndex = categoryPhotos.findIndex((p) => p.id === Number(photoId))
-    if (currentIndex > 0) {
-      const prevPhoto = categoryPhotos[currentIndex - 1]
-      navigate(getPhotoUrl(prevPhoto.id, categoryId))
-    }
-  }, [isFirstPhoto, categoryPhotos, photoId, categoryId, navigate])
-
-  const handleNext = useCallback(() => {
-    if (isLastPhoto) return
-
-    const currentIndex = categoryPhotos.findIndex((p) => p.id === Number(photoId))
-    if (currentIndex < categoryPhotos.length - 1) {
-      const nextPhoto = categoryPhotos[currentIndex + 1]
-      navigate(getPhotoUrl(nextPhoto.id, categoryId))
-    }
-  }, [isLastPhoto, categoryPhotos, photoId, categoryId, navigate])
+  }, [loading, error, currentPhoto, revealChrome, handleNext, handlePrevious]);
 
   const handleClose = () => {
     if (categoryId) {
@@ -461,8 +467,8 @@ function PhotoDetailInner() {
             alt={currentPhoto.caption}
             className="object-contain w-full h-full"
             draggable={false}
-            onLoad={() => setImgLoaded(true)}
-            onError={() => setImgLoaded(true)}
+            onLoad={() => setLoadedPhotoId(currentPhoto.id)}
+            onError={() => setLoadedPhotoId(currentPhoto.id)}
           />
         </div>
 

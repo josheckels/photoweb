@@ -1,7 +1,8 @@
 import { useEffect, useState, Suspense } from "react"
 import { useParams, Link } from "react-router-dom"
 import { Home } from "lucide-react"
-import { apiFetch } from "@/utils/urlHelpers";
+import { getCachedCategoryPhotos, loadCategoryPhotos } from "@/utils/categoryPhotos";
+import { Photo } from "@/utils/Types";
 import { CategoryGrid } from "@/components/category-grid";
 import { PhotoGrid } from "@/components/photo-grid";
 import { useCategories } from "@/src/context/CategoryProvider";
@@ -11,13 +12,15 @@ import { usePageTitle } from "@/hooks/use-page-title";
 function CategoryPageInner() {
   const params = useParams();
   const [loadingPhotos, setLoadingPhotos] = useState<boolean>(false)
-  const [photos, setPhotos] = useState<any[] | null>(null)
   
   // Get category ID from path params
   const categoryId = params.categoryId
     ? Number.parseInt(params.categoryId, 10)
     : null
-    
+
+  // Starts from the cache so that coming back from a photo draws the grid at once
+  const [photos, setPhotos] = useState<Photo[] | null>(() => getCachedCategoryPhotos(categoryId) ?? null)
+
   const { categories, loading, error } = useCategories();
 
   let category = null;
@@ -40,30 +43,31 @@ usePageTitle(category ? category.description : "Category");
   useEffect(() => {
     if (!categoryId) return;
 
+    const cached = getCachedCategoryPhotos(categoryId);
+    if (cached) {
+      setPhotos(cached);
+      setLoadingPhotos(false);
+      return;
+    }
+
     // reset state for new category
     setLoadingPhotos(true);
     setPhotos(null);
 
-    const ac = new AbortController();
+    // The request is shared through the cache, so leaving ignores the result rather than aborting it
+    let stale = false;
     (async () => {
       try {
-        const response = await apiFetch(`/category/${categoryId}`, { signal: ac.signal as any })
-        if (!response.ok) {
-          if (response.status === 404) {
-            throw new Error("Category not found")
-          }
-          throw new Error("Failed to fetch category")
-        }
-        const data = await response.json()
-        setPhotos(data.photos ?? [])
-      } catch (err: any) {
-        if (err?.name !== 'AbortError') console.error(err)
+        const loaded = await loadCategoryPhotos(categoryId)
+        if (!stale) setPhotos(loaded)
+      } catch (err) {
+        if (!stale) console.error(err)
       } finally {
-        setLoadingPhotos(false)
+        if (!stale) setLoadingPhotos(false)
       }
     })()
 
-    return () => ac.abort()
+    return () => { stale = true }
   }, [categoryId])
 
   if (loading) {

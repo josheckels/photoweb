@@ -20,6 +20,7 @@ export function PhotoGrid({ photos, categoryId }: { photos: Photo[]; categoryId?
                 <div className="relative w-full pt-[75%] overflow-hidden p-2">
                   {/* Image positioned absolutely within the container */}
                   <img
+                      loading="lazy"
                       src={getS3ImageUrl(photo, 750)}
                       alt={photo.caption || "Uncaptioned photo"}
                       className="photoBorder object-contain absolute inset-0 m-auto w-full h-full"

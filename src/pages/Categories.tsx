@@ -93,6 +93,7 @@ export default function CategoriesPage() {
                 <div className="w-1/3">
                   <div className="aspect-video md:h-full relative">
                     <img
+                      loading="lazy"
                       src={category.defaultPhoto ? getS3ImageUrl(category.defaultPhoto, 750) : "/placeholder.svg"}
                       alt={category.description}
                       className="object-cover w-full h-full"

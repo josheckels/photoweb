@@ -19,6 +19,7 @@ export function CategoryGrid({ categories }: { categories: Category[] }) {
             <div className="relative w-full pt-[75%] overflow-hidden p-2">
               {/* Image positioned absolutely within the container */}
               <img
+                loading="lazy"
                 src={category.defaultPhoto ? getS3ImageUrl(category.defaultPhoto, 750) : "/placeholder.svg"}
                 alt={category.description}
                 className="photoBorder object-contain absolute inset-0 m-auto w-full h-full"
