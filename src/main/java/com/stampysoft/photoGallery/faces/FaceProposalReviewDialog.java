@@ -25,9 +25,13 @@ import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Asks one question about an import: which of these people were actually there?
@@ -36,6 +40,9 @@ import java.util.Map;
  * event, so a person either was at it or wasn't - and if they weren't, every match proposed for them is wrong at
  * once, no matter how good the individual crops look. Unchecking somebody rejects all of it in one click, which is
  * remembered, so the next round of matching doesn't offer the same wrong answer again.
+ * <p>
+ * Knowing who was there is also evidence, so applying the list takes a second look at every face in the import that
+ * still has no match, against only the people left checked and at a lower bar than a stranger to the event would get.
  * <p>
  * Nothing here confirms anything. Whoever survives the list stays a pending proposal, to be accepted per photo -
  * where the overlay shows which face was matched to whom and the accept button takes a photo's worth at a time. This
@@ -55,15 +62,18 @@ public class FaceProposalReviewDialog extends JDialog
 
     private final List<PersonRow> _rows = new ArrayList<>();
     private final JButton _applyButton = new JButton();
+    private final List<Integer> _photoIds;
     private boolean _apply;
 
     /**
      * Reviews the people an import proposed and rejects whoever wasn't there. Must be called on the EDT, and only
      * with a non-empty list - with nothing proposed there's nothing to review.
+     *
+     * @param photoIds every photo in the import that was scanned for faces, not just those with proposals
      */
-    public static void review(int photosAdded, List<PhotoFace> proposals)
+    public static void review(int photosAdded, List<Integer> photoIds, List<PhotoFace> proposals)
     {
-        FaceProposalReviewDialog dialog = new FaceProposalReviewDialog(photosAdded, proposals);
+        FaceProposalReviewDialog dialog = new FaceProposalReviewDialog(photosAdded, photoIds, proposals);
         dialog.setVisible(true);
         if (dialog._apply)
         {
@@ -71,9 +81,10 @@ public class FaceProposalReviewDialog extends JDialog
         }
     }
 
-    private FaceProposalReviewDialog(int photosAdded, List<PhotoFace> proposals)
+    private FaceProposalReviewDialog(int photosAdded, List<Integer> photoIds, List<PhotoFace> proposals)
     {
         super(AdminFrame.getFrame(), "Who was there?", true);
+        _photoIds = photoIds;
 
         JPanel content = new JPanel(new BorderLayout(0, 8));
         content.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
@@ -107,8 +118,9 @@ public class FaceProposalReviewDialog extends JDialog
         JLabel label = new JLabel("<html><div width=\"" + (MINIMUM_LIST_WIDTH - 20) + "\">" +
                 "<b>Found " + photosAdded + " new photo(s), with " + proposals.size() +
                 " proposed face match(es).</b><br>" +
-                "Uncheck anybody who wasn't there and their matches are rejected. Everybody else stays pending, to " +
-                "accept a photo at a time from the photo's own details.</div></html>");
+                "Uncheck anybody who wasn't there and their matches are rejected. Faces still without a match are " +
+                "then checked again against everybody left. All of it stays pending, to accept a photo at a time " +
+                "from the photo's own details.</div></html>");
         label.setBorder(BorderFactory.createEmptyBorder(0, 0, 4, 0));
         return label;
     }
@@ -159,7 +171,7 @@ public class FaceProposalReviewDialog extends JDialog
             dispose();
         });
         JButton cancelButton = new JButton("Cancel");
-        cancelButton.setToolTipText("Rejects nothing, leaving every proposal pending");
+        cancelButton.setToolTipText("Rejects nothing and looks for nothing more, leaving every proposal pending");
         cancelButton.addActionListener(e -> dispose());
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
@@ -203,7 +215,7 @@ public class FaceProposalReviewDialog extends JDialog
     }
 
     /**
-     * Rejects every match proposed for the people who were unchecked.
+     * Rejects every match proposed for the people who were unchecked, then looks for more of the people who weren't.
      * <p>
      * Behind a progress dialog because an import of a few hundred photos can propose enough matches that recording
      * them all takes long enough to look like a hang. Nothing is confirmed and no photo is tagged, so the photo list
@@ -213,10 +225,16 @@ public class FaceProposalReviewDialog extends JDialog
     {
         List<Long> toReject = new ArrayList<>();
         List<String> rejectedPeople = new ArrayList<>();
+        Set<Integer> attendeeIds = new HashSet<>();
         for (PersonRow row : _rows)
         {
             if (row.checkBox().isSelected())
             {
+                Category person = row.faces().get(0).getPersonCategory();
+                if (person != null)
+                {
+                    attendeeIds.add(person.getCategoryId());
+                }
                 continue;
             }
             rejectedPeople.add(row.name());
@@ -225,24 +243,42 @@ public class FaceProposalReviewDialog extends JDialog
                 toReject.add(face.getFaceId());
             }
         }
-        if (toReject.isEmpty())
-        {
-            return;
-        }
 
-        Throwable failure = FaceProgressDialog.run("Rejecting face matches", listener -> {
-            listener.progress("Rejecting " + toReject.size() + " match(es)", 0, 0);
-            FaceOperations.getFaceOperations().rejectFaces(toReject);
+        // Written on the progress dialog's thread; read once it has closed
+        AtomicBoolean rejected = new AtomicBoolean();
+        AtomicInteger rematched = new AtomicInteger();
+        Throwable failure = FaceProgressDialog.run("Updating face matches", listener -> {
+            FaceOperations faceOperations = FaceOperations.getFaceOperations();
+            if (!toReject.isEmpty())
+            {
+                listener.progress("Rejecting " + toReject.size() + " match(es)", 0, 0);
+                faceOperations.rejectFaces(toReject);
+            }
+            rejected.set(true);
+            // After the rejections are saved, so that the faces they freed are up for matching again
+            rematched.set(new FaceMatcher(faceOperations, AdminFrame.getFrame().getPeopleService())
+                    .rematchAttendees(_photoIds, attendeeIds, listener));
         });
         AdminModel.getModel().fireFacesChanged();
 
         if (failure != null)
         {
+            String problem = rejected.get()
+                    ? "Looking for more matches for the people who were there failed."
+                    : "Rejecting the matches for " + String.join(", ", rejectedPeople) + " failed.";
+            String consequence = rejected.get()
+                    ? "The matches you rejected are still rejected, and everything else is still pending."
+                    : "Whatever wasn't rejected is still pending in the People tab.";
             JOptionPane.showMessageDialog(AdminFrame.getFrame(),
-                    "Rejecting the matches for " + String.join(", ", rejectedPeople) + " failed.\n\n" +
-                    failure.getClass().getSimpleName() + ": " + failure.getMessage() + "\n\n" +
-                    "Whatever wasn't rejected is still pending in the People tab.",
-                    "Face matches", JOptionPane.ERROR_MESSAGE);
+                    problem + "\n\n" + failure.getClass().getSimpleName() + ": " + failure.getMessage() + "\n\n" +
+                    consequence, "Face matches", JOptionPane.ERROR_MESSAGE);
+        }
+        else if (rematched.get() > 0)
+        {
+            JOptionPane.showMessageDialog(AdminFrame.getFrame(),
+                    "Proposed " + rematched.get() + " more match(es) for people who were there.\n\n" +
+                    "They're pending along with the rest, to accept a photo at a time.",
+                    "Face matches", JOptionPane.INFORMATION_MESSAGE);
         }
     }
 

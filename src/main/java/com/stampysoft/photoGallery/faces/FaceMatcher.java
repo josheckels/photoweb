@@ -4,6 +4,7 @@ import com.stampysoft.photoGallery.faces.FaceOperations.FacePair;
 import com.stampysoft.photoGallery.faces.FaceOperations.FaceRef;
 import com.stampysoft.photoGallery.faces.FaceOperations.PersonScore;
 
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -34,6 +35,25 @@ public class FaceMatcher
      * photos - but not infinite, since a missing tag is weak evidence of absence given incomplete tagging.
      */
     public static final float UNTAGGED_THRESHOLD = 0.50f;
+
+    /**
+     * {@link #UNTAGGED_THRESHOLD} for an import, where old faces count for less. Lower only to make up for that:
+     * see {@link RecentFaceScorer}. This and the other two import numbers were chosen together by replaying past
+     * imports, so changing one means checking the others.
+     */
+    public static final float IMPORT_THRESHOLD = 0.48f;
+
+    /**
+     * The bar on an import for someone known to have been at the event, though not tagged on this photo. Being
+     * there is weaker evidence than a tag and stronger than nothing.
+     */
+    public static final float ATTENDEE_THRESHOLD = 0.43f;
+
+    /**
+     * How far ahead of the runner-up somebody has to be for an import to propose them. Closer than this is a coin
+     * toss, and it's better settled by the rematch once a human has said which of the two was there.
+     */
+    public static final float AMBIGUITY_MARGIN = 0.05f;
 
     /** How similar two unknown faces have to be before clustering treats them as the same person. */
     public static final float CLUSTER_THRESHOLD = 0.50f;
@@ -101,22 +121,85 @@ public class FaceMatcher
         return propagate(_faceOperations.getPhotoIdsWithUnassignedFaces(), listener);
     }
 
-    /**
-     * Proposes matches for the unassigned faces in just these photos. Used on import, where re-scoring the whole
-     * library would be absurd, and where proposing straight away is what keeps the review queue short instead of
-     * requiring another full backfill later.
-     */
-    public int propagate(List<Integer> photoIds, ProgressListener listener)
+    private int propagate(List<Integer> photoIds, ProgressListener listener)
     {
         Set<Integer> personIds = _peopleService.getPersonCategoryIds();
-        Set<Integer> matchablePeople = new HashSet<>(_faceOperations.getPeopleWithConfirmedFaces());
-        matchablePeople.retainAll(personIds);
+        return propagate(photoIds, personIds, getMatchablePeople(personIds), UNTAGGED_THRESHOLD, 0,
+                this::scoreAgainstLibrary, listener);
+    }
+
+    /**
+     * Proposes matches for the unassigned faces in photos that were just imported, where re-scoring the whole
+     * library would be absurd, and where proposing straight away is what keeps the review queue short instead of
+     * requiring another full backfill later.
+     * <p>
+     * Assumes the photos are new, so it favours people's recent faces. It also holds back on faces that could be
+     * either of two people, which {@link #rematchAttendees} then gets another go at.
+     */
+    public int matchImport(List<Integer> photoIds, ProgressListener listener)
+    {
+        Set<Integer> personIds = _peopleService.getPersonCategoryIds();
+        return propagate(photoIds, personIds, getMatchablePeople(personIds), IMPORT_THRESHOLD, AMBIGUITY_MARGIN,
+                createImportScorer(), listener);
+    }
+
+    /**
+     * Takes a second look at an import's unassigned faces once a human has said who was there, considering only
+     * those people and holding them to a lower bar.
+     * <p>
+     * Covers every unassigned face in the photos, not just ones freed by a rejection: a face that was narrowly
+     * short of an attendee the first time benefits just as much from knowing they were there. Nobody else is
+     * considered, since a rejection only covers one face and would otherwise let one absent person's faces be
+     * offered as another's.
+     *
+     * @return how many proposals were written
+     */
+    public int rematchAttendees(List<Integer> photoIds, Set<Integer> attendeeIds, ProgressListener listener)
+    {
+        Set<Integer> personIds = _peopleService.getPersonCategoryIds();
+        Set<Integer> matchablePeople = getMatchablePeople(personIds);
+        matchablePeople.retainAll(attendeeIds);
         if (matchablePeople.isEmpty())
         {
             return 0;
         }
+        return propagate(photoIds, personIds, matchablePeople, ATTENDEE_THRESHOLD, 0, createImportScorer(), listener);
+    }
 
-        if (photoIds.isEmpty())
+    private Set<Integer> getMatchablePeople(Set<Integer> personIds)
+    {
+        Set<Integer> result = new HashSet<>(_faceOperations.getPeopleWithConfirmedFaces());
+        result.retainAll(personIds);
+        return result;
+    }
+
+    /** How well a face matches each of the given people. */
+    private interface Scorer
+    {
+        Map<Integer, Float> score(float[] embedding, Set<Integer> people);
+    }
+
+    private Scorer createImportScorer()
+    {
+        return new RecentFaceScorer(_faceOperations.getExemplars(), YearMonth.now())::score;
+    }
+
+    /** Every confirmed face counts the same, since the photo being matched could be from any year. */
+    private Map<Integer, Float> scoreAgainstLibrary(float[] embedding, Set<Integer> people)
+    {
+        if (people.size() == 1)
+        {
+            // A single-person pass asks about that person directly rather than paying to score everybody.
+            int personId = people.iterator().next();
+            return Map.of(personId, _faceOperations.scoreAgainstPerson(embedding, personId));
+        }
+        return _faceOperations.scoreAgainstEveryone(embedding);
+    }
+
+    private int propagate(List<Integer> photoIds, Set<Integer> personIds, Set<Integer> matchablePeople,
+                          float untaggedThreshold, float ambiguityMargin, Scorer scorer, ProgressListener listener)
+    {
+        if (matchablePeople.isEmpty() || photoIds.isEmpty())
         {
             return 0;
         }
@@ -139,7 +222,8 @@ public class FaceMatcher
             for (Map.Entry<Integer, List<PhotoFace>> entry : facesByPhoto.entrySet())
             {
                 Set<Integer> taggedPeople = taggedByPhoto.getOrDefault(entry.getKey(), Set.of());
-                proposals.putAll(proposeForPhoto(entry.getValue(), taggedPeople, matchablePeople, rejections));
+                proposals.putAll(proposeForPhoto(entry.getValue(), taggedPeople, matchablePeople, rejections,
+                        null, untaggedThreshold, ambiguityMargin, scorer));
             }
 
             _faceOperations.saveProposals(proposals);
@@ -199,7 +283,7 @@ public class FaceMatcher
 
             Set<Integer> taggedPeople = taggedByPhoto.getOrDefault(entry.getKey(), Set.of());
             proposals.putAll(proposeForPhoto(entry.getValue(), taggedPeople, Set.of(personCategoryId), rejections,
-                    candidateFaceIds));
+                    candidateFaceIds, UNTAGGED_THRESHOLD, 0, this::scoreAgainstLibrary));
         }
 
         _faceOperations.saveProposals(proposals);
@@ -207,20 +291,17 @@ public class FaceMatcher
         return proposals.size();
     }
 
-    private Map<Long, PersonScore> proposeForPhoto(List<PhotoFace> photoFaces, Set<Integer> taggedPeople,
-                                                   Set<Integer> matchablePeople, Map<Long, Set<Integer>> rejections)
-    {
-        return proposeForPhoto(photoFaces, taggedPeople, matchablePeople, rejections, null);
-    }
-
     /**
      * Scores every unassigned face in one photo against every plausible person and resolves the conflicts.
      *
-     * @param onlyTheseFaceIds when non-null, restricts scoring to these faces
+     * @param onlyTheseFaceIds  when non-null, restricts scoring to these faces
+     * @param untaggedThreshold the bar for anyone not tagged on the photo
+     * @param ambiguityMargin   skips a face whose best two people are closer than this; 0 skips nothing
      */
     private Map<Long, PersonScore> proposeForPhoto(List<PhotoFace> photoFaces, Set<Integer> taggedPeople,
                                                    Set<Integer> matchablePeople, Map<Long, Set<Integer>> rejections,
-                                                   Set<Long> onlyTheseFaceIds)
+                                                   Set<Long> onlyTheseFaceIds, float untaggedThreshold,
+                                                   float ambiguityMargin, Scorer scorer)
     {
         // Two faces in one photo are essentially never the same person, so anyone already spoken for in this photo
         // is out of the running for the rest of its faces.
@@ -254,28 +335,11 @@ public class FaceMatcher
         List<Candidate> candidates = new ArrayList<>();
         for (PhotoFace face : unassigned)
         {
-            Map<Integer, Float> scores = new LinkedHashMap<>();
-            if (matchablePeople.size() == 1)
-            {
-                // A single-person pass asks about that person directly rather than paying for a global search.
-                int personId = matchablePeople.iterator().next();
-                scores.put(personId, _faceOperations.scoreAgainstPerson(face.getEmbedding(), personId));
-            }
-            else
-            {
-                scores.putAll(_faceOperations.scoreAgainstNeighbours(face.getEmbedding()));
-                // The global search can miss a person all of whose faces sit outside its cutoff, which matters
-                // most for the people actually tagged here, so ask about those directly.
-                for (Integer personId : taggedPeople)
-                {
-                    if (matchablePeople.contains(personId) && !scores.containsKey(personId))
-                    {
-                        scores.put(personId, _faceOperations.scoreAgainstPerson(face.getEmbedding(), personId));
-                    }
-                }
-            }
-
+            Map<Integer, Float> scores = scorer.score(face.getEmbedding(), matchablePeople);
             Set<Integer> rejected = rejections.getOrDefault(face.getFaceId(), Set.of());
+            List<Candidate> faceCandidates = new ArrayList<>();
+            float best = Float.NEGATIVE_INFINITY;
+            float runnerUp = Float.NEGATIVE_INFINITY;
             for (Map.Entry<Integer, Float> score : scores.entrySet())
             {
                 Integer personId = score.getKey();
@@ -283,11 +347,25 @@ public class FaceMatcher
                 {
                     continue;
                 }
-                float threshold = taggedPeople.contains(personId) ? TAGGED_THRESHOLD : UNTAGGED_THRESHOLD;
+                // The runner-up counts even if they fall short of the bar themselves
+                if (score.getValue() > best)
+                {
+                    runnerUp = best;
+                    best = score.getValue();
+                }
+                else if (score.getValue() > runnerUp)
+                {
+                    runnerUp = score.getValue();
+                }
+                float threshold = taggedPeople.contains(personId) ? TAGGED_THRESHOLD : untaggedThreshold;
                 if (score.getValue() >= threshold)
                 {
-                    candidates.add(new Candidate(face.getFaceId(), personId, score.getValue()));
+                    faceCandidates.add(new Candidate(face.getFaceId(), personId, score.getValue()));
                 }
+            }
+            if (ambiguityMargin <= 0 || best - runnerUp >= ambiguityMargin)
+            {
+                candidates.addAll(faceCandidates);
             }
         }
 

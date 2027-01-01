@@ -345,6 +345,27 @@ The import then asks one question about them, in place of the "found N new photo
 `FaceProposalReviewDialog` lists the *people* proposed — a flat checklist, one row per person with
 their match count, all checked. Unchecking somebody rejects every match proposed for them.
 
+Applying the list then runs `FaceMatcher.rematchAttendees()` over every face in the import that still
+has no match, considering only the people left checked and proposing at ≥ 0.43 instead of 0.48. Nobody
+unchecked can come back this way, which the rejection ledger alone wouldn't guarantee: it covers one
+face and one person, so Alice's rejected face could otherwise be offered as an equally absent Bob.
+
+Both import passes differ from the full pass in ways that assume the photos are new, so neither
+should be pointed at old ones:
+
+- **Recent faces count for more** (`RecentFaceScorer`). A confirmed face loses up to 0.06 by the time
+  it's ten years old, and an undated one loses all of it. Dates come from filenames, and only
+  `-MM-` is a month: in `Cambodia2015-064.jpg` the `06` is part of a photo number. The bars are 0.02
+  lower than they would otherwise be to compensate, and import scores run slightly below full-pass
+  scores for the same reason.
+- **Ambiguous faces are held back** from the first pass when the best two people are within 0.05. The
+  rematch has no such margin, because by then it knows who was there.
+
+The numbers came from replaying 2016–2021 imports against only what had been imported before them,
+checked on 2022–2026. Together they took the absent people on the checklist from 233 to 89 over 114
+events, and wrong matches from 150 to 117, for one right match lost out of 3,703.
+A penalty for people not seen in 5+ years was tried and added next to nothing.
+
 People rather than faces, because that's the judgement an import needs and the one that needs no
 photos to make: a batch of new photos is one event, so a person either was at it or wasn't, and if
 they weren't then every match for them is wrong at once however good the crops look. Accepting is
@@ -560,9 +581,13 @@ What this plan turned into, and where the code deviates from it.
   needs ≥ 0.50. Both write `confirmed = false`, since "auto-propose" and "queue for review" are
   the same thing once nothing auto-confirms — the review queue is sorted by score, which is what
   makes the distinction visible where it matters.
-- **Similarity queries are native SQL**, using pgvector's `<=>` operator with the probe vector
-  written into the statement as a literal. That keeps the HNSW index in play and depends only on
-  pgvector. `hibernate-vector` is still what maps the `embedding` column itself; it is *not*
+- **Similarity queries are native SQL**, using pgvector's `<=>` operator, which depends only on
+  pgvector. **Scoring a face against people is exact and must not use the HNSW index.** The index
+  applies the `WHERE` clause after picking ~40 nearest faces of any kind, so "the 100 nearest
+  confirmed faces" returned a median of 6, and people were scored on one lucky match instead of a
+  mean of three. Exact scoring takes ~11ms a face. The unmatched-neighbour searches still use the
+  index, with `hnsw.iterative_scan` on (pgvector 0.8+) so that they don't come back short.
+  `hibernate-vector` is still what maps the `embedding` column itself; it is *not*
   managed by the Spring Boot BOM, so the pom pins it to `${hibernate.version}`.
 - **OpenCV natives are pinned by explicit `<classifier>`**, not by the `javacpp.platform`
   property. That property only takes effect as a `-D` command line argument — as a pom property
@@ -576,7 +601,7 @@ What this plan turned into, and where the code deviates from it.
   in lockstep — take them from the `opencv` artifact's own pom.
 - **`FaceDetectorYN.create` has no 6-argument overload** in the Java bindings. The call passes
   the two extra `backend_id`/`target_id` arguments as 0.
-- **Propagation is scoped.** `propagate(photoIds, …)` exists alongside the full pass so that
+- **Propagation is scoped.** `matchImport(photoIds, …)` exists alongside the full pass so that
   Phase 9 can match an import's photos without re-scoring the library, and
   `propagateForPerson` works outwards from one person's exemplars — one indexed query per
   exemplar rather than one per unmatched face in the library.
@@ -590,7 +615,8 @@ What this plan turned into, and where the code deviates from it.
   of photos tagged is the "does this person need curating" number: the review queue's own ordering
   (pending count, descending) surfaces whoever the matcher already has plenty of material for,
   which is the opposite of who needs attention. Double-click or *Review* jumps to that person's
-  queue. **"Last photo" is derived from the `YYYY-MM` in filenames**, because the `photo` table has
+  queue. **"Last photo" is derived from the `YYYY-MM` in filenames**, or only the year where that's
+  all there is (`Cambodia2015-064.jpg` is photo 64, not a month), because the `photo` table has
   no date column of any kind — coverage is 100% for the newest few thousand photos and thins going
   back, which is the right way round for "who is in photos I'm still taking". Unparseable
   filenames report null rather than guessing.

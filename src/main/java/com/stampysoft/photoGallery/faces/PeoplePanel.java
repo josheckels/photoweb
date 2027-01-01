@@ -1538,7 +1538,7 @@ public class PeoplePanel extends JPanel
         @Override
         public Class<?> getColumnClass(int column)
         {
-            // "Last photo" stays a String: YYYY-MM sorts chronologically as text, and nulls sort together
+            // "Last photo" stays a String: YYYY-MM or a bare YYYY sorts chronologically as text, and nulls sort together
             return column == 0 || column == 1 ? String.class : Integer.class;
         }
 

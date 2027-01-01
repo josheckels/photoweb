@@ -80,7 +80,7 @@ public class DrawnBoxLookup
         List<Integer> similar = new ArrayList<>();
         if (face != null)
         {
-            Map<Integer, Float> scores = _faceOperations.scoreAgainstNeighbours(face.embedding());
+            Map<Integer, Float> scores = _faceOperations.scoreAgainstEveryone(face.embedding());
             scores.keySet().retainAll(personIds);
             scores.keySet().removeAll(alreadyBoxed);
             scores.values().removeIf(score -> score < FaceMatcher.TAGGED_THRESHOLD);

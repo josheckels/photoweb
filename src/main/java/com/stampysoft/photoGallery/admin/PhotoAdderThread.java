@@ -30,6 +30,7 @@ public class PhotoAdderThread extends Thread
     private int _photosAdded = -1;
     private final List<Photo> _newPhotos = new ArrayList<>();
     private final List<PhotoFace> _faceProposals = new ArrayList<>();
+    private final List<Integer> _scannedPhotoIds = new ArrayList<>();
     private final JDialog _dialog;
     private final JProgressBar _progressBar;
     private final JLabel _label;
@@ -59,6 +60,12 @@ public class PhotoAdderThread extends Thread
     public List<PhotoFace> getFaceProposals()
     {
         return _faceProposals;
+    }
+
+    /** The new photos that face detection ran on, including any where nobody was matched. */
+    public List<Integer> getScannedPhotoIds()
+    {
+        return _scannedPhotoIds;
     }
 
     public void run()
@@ -161,7 +168,6 @@ public class PhotoAdderThread extends Thread
         }
 
         FaceOperations faceOperations = AdminFrame.getFrame().getFaceOperations();
-        List<Integer> scannedPhotoIds = new ArrayList<>();
 
         SwingUtilities.invokeLater(new CountTotalSetter(_newPhotos.size(),
                 "Detecting faces in " + _newPhotos.size() + " image(s)", _progressBar, _label));
@@ -177,7 +183,7 @@ public class PhotoAdderThread extends Thread
                     if (file != null && file.isFile())
                     {
                         faceOperations.saveScanResult(photo.getPhotoId(), encoder.encode(file));
-                        scannedPhotoIds.add(photo.getPhotoId());
+                        _scannedPhotoIds.add(photo.getPhotoId());
                     }
                 }
                 catch (RuntimeException | LinkageError e)
@@ -194,7 +200,7 @@ public class PhotoAdderThread extends Thread
             return;
         }
 
-        if (scannedPhotoIds.isEmpty())
+        if (_scannedPhotoIds.isEmpty())
         {
             return;
         }
@@ -203,10 +209,10 @@ public class PhotoAdderThread extends Thread
         try
         {
             new FaceMatcher(faceOperations, AdminFrame.getFrame().getPeopleService())
-                    .propagate(scannedPhotoIds, FaceMatcher.NO_PROGRESS);
+                    .matchImport(_scannedPhotoIds, FaceMatcher.NO_PROGRESS);
             // Read back what was proposed rather than counting it, so the caller can show the actual matches for
             // review. Everything outstanding on a photo this scan created came from the pass above.
-            _faceProposals.addAll(faceOperations.getProposedFacesForPhotos(scannedPhotoIds));
+            _faceProposals.addAll(faceOperations.getProposedFacesForPhotos(_scannedPhotoIds));
         }
         catch (RuntimeException e)
         {

@@ -237,7 +237,7 @@ public class AdminModel
             }
             else
             {
-                FaceProposalReviewDialog.review(t.getPhotosAdded(), proposals);
+                FaceProposalReviewDialog.review(t.getPhotosAdded(), t.getScannedPhotoIds(), proposals);
             }
 
             firePhotoListChanged();

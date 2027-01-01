@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
@@ -19,26 +20,35 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * All database access for face tagging, following the same shape as {@link com.stampysoft.photoGallery.PhotoOperations}:
  * one transactional service, queries written out by hand against the EntityManager.
  * <p>
- * Similarity searches are native SQL using pgvector's {@code <=>} cosine operator with the probe vector written
- * into the statement as a literal. That keeps the HNSW index in play and depends only on pgvector itself, rather
- * than on Hibernate's HQL vector function mapping; hibernate-vector is still what reads and writes the embedding
- * column through {@link PhotoFace}.
+ * Similarity searches are native SQL using pgvector's {@code <=>} cosine operator, which depends only on pgvector
+ * itself rather than on Hibernate's HQL vector function mapping; hibernate-vector is still what reads and writes the
+ * embedding column through {@link PhotoFace}. Scoring a face against people is exact; only the searches for unmatched
+ * neighbours go through the HNSW index, and those need {@link #useIterativeIndexScan()}.
  */
 @Repository
 @Transactional
 @Service
 public class FaceOperations
 {
-    /** How many nearest confirmed faces a proposal looks at before grouping them by person. */
-    private static final int NEIGHBOUR_LIMIT = 100;
-
     /** How many of a person's own best matches get averaged into their score. */
-    private static final int TOP_MATCHES_PER_PERSON = 3;
+    static final int TOP_MATCHES_PER_PERSON = 3;
+
+    /**
+     * The date in a filename, which is the only date a photo has. Newer names have a month, as in
+     * {@code France-2026-06-228.jpg}. In older ones like {@code Cambodia2015-064.jpg} what follows the year is the
+     * photo's number, so digits only count as a month when another separator comes after them.
+     */
+    private static final Pattern FILENAME_DATE = Pattern.compile("(?<![0-9])((?:19|20)[0-9]{2})(?:-(0[1-9]|1[0-2])-)?");
+
+    /** Stands in for the month when a filename only has a year. */
+    private static final int MID_YEAR = 6;
 
     /** How many photos either side of one, in import order, count as being taken around the same time. */
     private static final int NEARBY_PHOTOS = 50;
@@ -377,63 +387,92 @@ public class FaceOperations
     }
 
     /**
-     * Scores this face against every person who has confirmed faces nearby, as the mean of the top few cosine
-     * similarities against that person's confirmed faces.
+     * Scores this face against every person who has confirmed faces, as the mean of the top few cosine similarities
+     * against that person's confirmed faces.
      * <p>
      * Deliberately not a single centroid per person: this library spans years, and a child's face at 3 and at 15
      * don't share one. Taking the best few matches lets one person be represented by several ages at once.
+     * <p>
+     * Also deliberately exact rather than an indexed nearest-neighbour search. The HNSW index applies the WHERE
+     * clause <em>after</em> picking its ~40 nearest faces of any kind, so asking it for the nearest confirmed faces
+     * typically returned half a dozen, and a person represented by one of them was scored on that one lucky match
+     * instead of a mean. Comparing against every confirmed face costs around 10ms.
      */
     @Transactional(readOnly = true)
-    public Map<Integer, Float> scoreAgainstNeighbours(float[] embedding)
+    public Map<Integer, Float> scoreAgainstEveryone(float[] embedding)
     {
-        String literal = toVectorLiteral(embedding);
-        Query query = getEntityManager().createNativeQuery(
-                "SELECT f.person_category_id, 1 - (f.embedding <=> " + literal + ") AS similarity " +
-                "FROM photo_face f " +
-                "WHERE f.confirmed = true AND f.person_category_id IS NOT NULL AND f.embedding IS NOT NULL " +
-                "ORDER BY f.embedding <=> " + literal + " " +
-                "LIMIT " + NEIGHBOUR_LIMIT);
-
-        Map<Integer, List<Float>> byPerson = new LinkedHashMap<>();
-        for (Object row : query.getResultList())
+        Map<Integer, Float> result = new LinkedHashMap<>();
+        for (Object row : createScoreQuery(embedding, "f.person_category_id IS NOT NULL").getResultList())
         {
             Object[] columns = (Object[]) row;
-            int personId = ((Number) columns[0]).intValue();
-            List<Float> similarities = byPerson.computeIfAbsent(personId, k -> new ArrayList<>());
-            if (similarities.size() < TOP_MATCHES_PER_PERSON)
-            {
-                similarities.add(((Number) columns[1]).floatValue());
-            }
+            result.put(((Number) columns[0]).intValue(), ((Number) columns[1]).floatValue());
         }
-
-        Map<Integer, Float> result = new LinkedHashMap<>();
-        byPerson.forEach((personId, similarities) -> result.put(personId, mean(similarities)));
         return result;
     }
 
-    /**
-     * Scores this face against one specific person, exactly. The neighbour query can miss a person whose faces all
-     * sit outside the global top {@value #NEIGHBOUR_LIMIT}, which matters for the people actually tagged on the
-     * photo, so those get asked about directly.
-     */
+    /** Scores this face against one specific person, the same way as {@link #scoreAgainstEveryone}. */
     @Transactional(readOnly = true)
     public float scoreAgainstPerson(float[] embedding, int personCategoryId)
     {
-        String literal = toVectorLiteral(embedding);
-        Query query = getEntityManager().createNativeQuery(
-                "SELECT 1 - (f.embedding <=> " + literal + ") AS similarity " +
-                "FROM photo_face f " +
-                "WHERE f.confirmed = true AND f.person_category_id = :personId AND f.embedding IS NOT NULL " +
-                "ORDER BY f.embedding <=> " + literal + " " +
-                "LIMIT " + TOP_MATCHES_PER_PERSON);
+        Query query = createScoreQuery(embedding, "f.person_category_id = :personId");
         query.setParameter("personId", personCategoryId);
+        List<?> rows = query.getResultList();
+        return rows.isEmpty() ? Float.NEGATIVE_INFINITY : ((Number) ((Object[]) rows.get(0))[1]).floatValue();
+    }
 
-        List<Float> similarities = new ArrayList<>();
-        for (Object value : query.getResultList())
+    /**
+     * Ranks within a window instead of using ORDER BY ... LIMIT on the distance, because that form is what invites
+     * the planner to use the approximate index.
+     */
+    private Query createScoreQuery(float[] embedding, String personCondition)
+    {
+        return getEntityManager().createNativeQuery(
+                "SELECT person_category_id, avg(similarity) FROM (" +
+                "   SELECT person_category_id, similarity, " +
+                "          row_number() OVER (PARTITION BY person_category_id ORDER BY similarity DESC) AS match_rank " +
+                "   FROM (SELECT f.person_category_id, 1 - (f.embedding <=> " + toVectorLiteral(embedding) + ") AS similarity " +
+                "         FROM photo_face f WHERE f.confirmed = true AND f.embedding IS NOT NULL AND " + personCondition + ") scored" +
+                ") ranked WHERE match_rank <= " + TOP_MATCHES_PER_PERSON + " " +
+                "GROUP BY person_category_id");
+    }
+
+    /**
+     * Makes HNSW searches in the current transaction keep going until they have as many rows as were asked for.
+     * Without it the index looks at about 40 faces and only then applies the WHERE clause, so a filtered search
+     * silently comes back short. Needs pgvector 0.8 or newer.
+     */
+    private void useIterativeIndexScan()
+    {
+        getEntityManager().createNativeQuery("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+                .getSingleResult();
+    }
+
+    /** Every confirmed face with the month its photo was taken, for {@link RecentFaceScorer}. */
+    @Transactional(readOnly = true)
+    public List<RecentFaceScorer.Exemplar> getExemplars()
+    {
+        Query query = getEntityManager().createQuery(
+                "select f.personCategory.categoryId, f.embedding, f.photo.filename from PhotoFace f " +
+                "where f.confirmed = true and f.personCategory is not null and f.embedding is not null");
+        List<RecentFaceScorer.Exemplar> result = new ArrayList<>();
+        for (Object row : query.getResultList())
         {
-            similarities.add(((Number) value).floatValue());
+            Object[] columns = (Object[]) row;
+            result.add(new RecentFaceScorer.Exemplar(((Number) columns[0]).intValue(), (float[]) columns[1],
+                    parseMonth((String) columns[2])));
         }
-        return similarities.isEmpty() ? Float.NEGATIVE_INFINITY : mean(similarities);
+        return result;
+    }
+
+    private static YearMonth parseMonth(String filename)
+    {
+        Matcher matcher = FILENAME_DATE.matcher(filename == null ? "" : filename);
+        if (!matcher.find())
+        {
+            return null;
+        }
+        int month = matcher.group(2) == null ? MID_YEAR : Integer.parseInt(matcher.group(2));
+        return YearMonth.of(Integer.parseInt(matcher.group(1)), month);
     }
 
     /** The person categories that have at least one confirmed face to compare with, and are therefore matchable. */
@@ -520,6 +559,7 @@ public class FaceOperations
         {
             return new ArrayList<>();
         }
+        useIterativeIndexScan();
         Query query = getEntityManager().createNativeQuery(
                 "SELECT a.face_id, neighbour.face_id, 1 - (a.embedding <=> neighbour.embedding) AS similarity " +
                 "FROM photo_face a " +
@@ -551,6 +591,7 @@ public class FaceOperations
     @Transactional(readOnly = true)
     public List<FaceRef> findUnmatchedNeighboursOfPerson(int personCategoryId, float minimumSimilarity, int limitPerExemplar)
     {
+        useIterativeIndexScan();
         Query query = getEntityManager().createNativeQuery(
                 "SELECT DISTINCT neighbour.face_id, neighbour.photo_id " +
                 "FROM photo_face a " +
@@ -703,10 +744,10 @@ public class FaceOperations
      * How much material each person has and how recent it is, for deciding who is worth curating.
      * <p>
      * There is no date on the photo table at all - no date taken, no imported-on - so "recent" comes from the
-     * {@code YYYY-MM} that most filenames carry. That is imperfect by design: coverage is 100% for the newest
-     * several thousand photos and thins out going back, which is the right way round, since the question this
-     * answers is "who turns up in photos I'm still taking". Photos with no parseable date report null rather than
-     * guessing. {@code max(photo_id)} comes back too as an import-order tiebreak that is always present.
+     * {@code YYYY-MM} in newer filenames, or just the year in older ones, where the digits after it are a photo
+     * number. That is imperfect by design: coverage is 100% for the newest several thousand photos and thins out
+     * going back, which is the right way round, since the question this answers is "who turns up in photos I'm
+     * still taking". Photos with no parseable date report null rather than guessing. {@code max(photo_id)} comes back too as an import-order tiebreak that is always present.
      *
      * @return person category id to their stats
      */
@@ -718,11 +759,11 @@ public class FaceOperations
         {
             return result;
         }
-        // The regex is wrapped in an outer group on purpose: substring() returns the first capture group when
-        // there is one, so the bare (19|20) alternation would yield "20" instead of the whole "2026-07".
+        // The same dates as FILENAME_DATE. Only the outer group captures, because substring() returns the first
+        // capture group. A bare year sorts before any month in it, so max() prefers a month when there is one.
         Query query = getEntityManager().createNativeQuery(
                 "SELECT l.category_id, count(*) AS tagged_photos, " +
-                "       max(substring(p.filename from '((19|20)[0-9]{2}-[0-9]{2})')) AS latest_month, " +
+                "       max(substring(p.filename from '(?<![0-9])((?:19|20)[0-9]{2}(?:-(?:0[1-9]|1[0-2])(?=-))?)')) AS latest_month, " +
                 "       max(p.photo_id) AS latest_photo_id " +
                 "FROM photo_category_link l JOIN photo p ON p.photo_id = l.photo_id " +
                 "WHERE l.category_id IN (:personIds) " +
@@ -962,16 +1003,6 @@ public class FaceOperations
         return moved;
     }
 
-    private static float mean(List<Float> values)
-    {
-        float total = 0;
-        for (Float value : values)
-        {
-            total += value;
-        }
-        return total / values.size();
-    }
-
     /**
      * Formats an embedding as a pgvector literal. Safe to inline into SQL: every element is a float we produced
      * ourselves, so there's nothing here a bind parameter would protect against.
@@ -1019,7 +1050,8 @@ public class FaceOperations
     /**
      * How many photos a person is tagged on and how recent they are.
      *
-     * @param latestMonth the newest {@code YYYY-MM} found in their photos' filenames, or null if none carried one
+     * @param latestMonth the newest {@code YYYY-MM} in their photos' filenames, just {@code YYYY} if the newest only has
+     *                    a year, or null if none carried a date
      */
     public record PersonPhotoStats(int taggedPhotos, String latestMonth, int latestPhotoId)
     {
