@@ -40,6 +40,9 @@ public class FaceOperations
     /** How many of a person's own best matches get averaged into their score. */
     private static final int TOP_MATCHES_PER_PERSON = 3;
 
+    /** How many photos either side of one, in import order, count as being taken around the same time. */
+    private static final int NEARBY_PHOTOS = 50;
+
     /** How many neighbours each face considers when clustering the leftovers. */
     private static final int CLUSTER_NEIGHBOUR_LIMIT = 20;
 
@@ -159,20 +162,26 @@ public class FaceOperations
     {
         for (PhotoFace existing : decidedFaces)
         {
-            float overlapWidth = Math.min(existing.getX() + existing.getW(), detected.x() + detected.w()) - Math.max(existing.getX(), detected.x());
-            float overlapHeight = Math.min(existing.getY() + existing.getH(), detected.y() + detected.h()) - Math.max(existing.getY(), detected.y());
-            if (overlapWidth <= 0 || overlapHeight <= 0)
-            {
-                continue;
-            }
-            float intersection = overlapWidth * overlapHeight;
-            float union = existing.getW() * existing.getH() + detected.w() * detected.h() - intersection;
-            if (union > 0 && intersection / union >= 0.5f)
+            if (isSameRegion(existing, detected.x(), detected.y(), detected.w(), detected.h()))
             {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Whether a normalized box covers essentially the same part of the photo as this face. */
+    static boolean isSameRegion(PhotoFace existing, float x, float y, float w, float h)
+    {
+        float overlapWidth = Math.min(existing.getX() + existing.getW(), x + w) - Math.max(existing.getX(), x);
+        float overlapHeight = Math.min(existing.getY() + existing.getH(), y + h) - Math.max(existing.getY(), y);
+        if (overlapWidth <= 0 || overlapHeight <= 0)
+        {
+            return false;
+        }
+        float intersection = overlapWidth * overlapHeight;
+        float union = existing.getW() * existing.getH() + w * h - intersection;
+        return union > 0 && intersection / union >= 0.5f;
     }
 
     /**
@@ -191,6 +200,9 @@ public class FaceOperations
     /**
      * Clears the scan stamp and every undecided face, so that the backfill will revisit these photos.
      *
+     * Boxes without an embedding are always kept: they were drawn by hand where detection found nothing usable, so
+     * re-detecting can't bring them back, and there's no embedding for a model swap to invalidate.
+     *
      * @param keepConfirmed keeps the faces a human has ruled on - confirmed and ignored alike - and re-detects the rest
      */
     @Transactional
@@ -199,7 +211,7 @@ public class FaceOperations
         if (!keepConfirmed)
         {
             getEntityManager().createQuery("delete from FacePersonRejection").executeUpdate();
-            getEntityManager().createQuery("delete from PhotoFace").executeUpdate();
+            getEntityManager().createQuery("delete from PhotoFace f where f.embedding is not null").executeUpdate();
         }
         else
         {
@@ -240,7 +252,9 @@ public class FaceOperations
                 // front of a poster is still an unambiguous seed once the poster has been ruled out.
                 "JOIN (SELECT photo_id FROM photo_face WHERE NOT ignored GROUP BY photo_id HAVING count(*) = 1) single " +
                 "  ON single.photo_id = f.photo_id " +
-                "WHERE f.person_category_id IS NULL AND NOT f.ignored");
+                // A hand-drawn box does count towards "exactly one", since it's somebody else in the photo, but it
+                // has nothing to seed with itself
+                "WHERE f.person_category_id IS NULL AND NOT f.ignored AND f.embedding IS NOT NULL");
         query.setParameter("personIds", personCategoryIds);
 
         Map<Long, Integer> result = new LinkedHashMap<>();
@@ -284,7 +298,7 @@ public class FaceOperations
     {
         Query query = getEntityManager().createQuery(
                 "select distinct f.photo.photoId from PhotoFace f " +
-                "where f.personCategory is null and f.ignored = false order by f.photo.photoId");
+                "where f.personCategory is null and f.ignored = false and f.embedding is not null order by f.photo.photoId");
         return castList(query.getResultList());
     }
 
@@ -376,7 +390,7 @@ public class FaceOperations
         Query query = getEntityManager().createNativeQuery(
                 "SELECT f.person_category_id, 1 - (f.embedding <=> " + literal + ") AS similarity " +
                 "FROM photo_face f " +
-                "WHERE f.confirmed = true AND f.person_category_id IS NOT NULL " +
+                "WHERE f.confirmed = true AND f.person_category_id IS NOT NULL AND f.embedding IS NOT NULL " +
                 "ORDER BY f.embedding <=> " + literal + " " +
                 "LIMIT " + NEIGHBOUR_LIMIT);
 
@@ -409,7 +423,7 @@ public class FaceOperations
         Query query = getEntityManager().createNativeQuery(
                 "SELECT 1 - (f.embedding <=> " + literal + ") AS similarity " +
                 "FROM photo_face f " +
-                "WHERE f.confirmed = true AND f.person_category_id = :personId " +
+                "WHERE f.confirmed = true AND f.person_category_id = :personId AND f.embedding IS NOT NULL " +
                 "ORDER BY f.embedding <=> " + literal + " " +
                 "LIMIT " + TOP_MATCHES_PER_PERSON);
         query.setParameter("personId", personCategoryId);
@@ -422,12 +436,13 @@ public class FaceOperations
         return similarities.isEmpty() ? Float.NEGATIVE_INFINITY : mean(similarities);
     }
 
-    /** The person categories that have at least one confirmed face, and are therefore matchable. */
+    /** The person categories that have at least one confirmed face to compare with, and are therefore matchable. */
     @Transactional(readOnly = true)
     public Set<Integer> getPeopleWithConfirmedFaces()
     {
         Query query = getEntityManager().createQuery(
-                "select distinct f.personCategory.categoryId from PhotoFace f where f.confirmed = true and f.personCategory is not null");
+                "select distinct f.personCategory.categoryId from PhotoFace f " +
+                "where f.confirmed = true and f.personCategory is not null and f.embedding is not null");
         return new LinkedHashSet<>(castList(query.getResultList()));
     }
 
@@ -484,7 +499,7 @@ public class FaceOperations
     {
         Query query = getEntityManager().createQuery(
                 "select f.faceId, f.photo.photoId from PhotoFace f " +
-                "where f.personCategory is null and f.ignored = false order by f.faceId");
+                "where f.personCategory is null and f.ignored = false and f.embedding is not null order by f.faceId");
         List<FaceRef> result = new ArrayList<>();
         for (Object row : query.getResultList())
         {
@@ -510,7 +525,7 @@ public class FaceOperations
                 "FROM photo_face a " +
                 "CROSS JOIN LATERAL (" +
                 "   SELECT b.face_id, b.embedding FROM photo_face b " +
-                "   WHERE b.person_category_id IS NULL AND NOT b.ignored AND b.face_id <> a.face_id " +
+                "   WHERE b.person_category_id IS NULL AND NOT b.ignored AND b.embedding IS NOT NULL AND b.face_id <> a.face_id " +
                 "   ORDER BY b.embedding <=> a.embedding LIMIT " + CLUSTER_NEIGHBOUR_LIMIT + ") neighbour " +
                 "WHERE a.face_id IN (:faceIds) " +
                 "  AND 1 - (a.embedding <=> neighbour.embedding) >= :minimumSimilarity");
@@ -541,9 +556,9 @@ public class FaceOperations
                 "FROM photo_face a " +
                 "CROSS JOIN LATERAL (" +
                 "   SELECT b.face_id, b.photo_id, b.embedding FROM photo_face b " +
-                "   WHERE b.person_category_id IS NULL AND NOT b.ignored " +
+                "   WHERE b.person_category_id IS NULL AND NOT b.ignored AND b.embedding IS NOT NULL " +
                 "   ORDER BY b.embedding <=> a.embedding LIMIT " + limitPerExemplar + ") neighbour " +
-                "WHERE a.confirmed = true AND a.person_category_id = :personId " +
+                "WHERE a.confirmed = true AND a.person_category_id = :personId AND a.embedding IS NOT NULL " +
                 "  AND 1 - (neighbour.embedding <=> a.embedding) >= :minimumSimilarity");
         query.setParameter("personId", personCategoryId);
         query.setParameter("minimumSimilarity", minimumSimilarity);
@@ -860,6 +875,62 @@ public class FaceOperations
         return getEntityManager().createQuery("update PhotoFace f set f.ignored = false where f.faceId in :ids")
                 .setParameter("ids", faceIds)
                 .executeUpdate();
+    }
+
+    /**
+     * Whether the database accepts boxes with no embedding. Databases created before those existed need
+     * faces-schema.sql run again.
+     */
+    @Transactional(readOnly = true)
+    public boolean isEmbeddingOptional()
+    {
+        return !getEntityManager().createNativeQuery(
+                "SELECT 1 FROM pg_attribute WHERE attrelid = 'photo_face'::regclass " +
+                "AND attname = 'embedding' AND NOT attnotnull").getResultList().isEmpty();
+    }
+
+    /**
+     * Removes a hand-drawn box. Only ones without an embedding: a detected face would just come back on the next
+     * scan, and ignoring is the answer for those.
+     */
+    @Transactional
+    public void deleteBox(long faceId)
+    {
+        getEntityManager().createNativeQuery("DELETE FROM photo_face WHERE face_id = :faceId AND embedding IS NULL")
+                .setParameter("faceId", faceId)
+                .executeUpdate();
+    }
+
+    /**
+     * The people tagged on the photos around this one, most often first: photos imported next to it, and the ones in
+     * the smallest non-person category it's in, which is as close as the data gets to "the same event".
+     */
+    @Transactional(readOnly = true)
+    public List<Integer> getPeopleTaggedNearby(int photoId, Collection<Integer> personCategoryIds)
+    {
+        if (personCategoryIds.isEmpty())
+        {
+            return new ArrayList<>();
+        }
+        Query query = getEntityManager().createNativeQuery(
+                "SELECT l.category_id FROM photo_category_link l " +
+                "WHERE l.category_id IN (:personIds) AND (l.photo_id BETWEEN :firstId AND :lastId " +
+                "   OR l.photo_id IN (SELECT e.photo_id FROM photo_category_link e WHERE e.category_id = (" +
+                "      SELECT c.category_id FROM photo_category_link c " +
+                "      WHERE c.category_id IN (SELECT category_id FROM photo_category_link WHERE photo_id = :photoId) " +
+                "        AND c.category_id NOT IN (:personIds) " +
+                "      GROUP BY c.category_id ORDER BY count(*), c.category_id LIMIT 1))) " +
+                "GROUP BY l.category_id ORDER BY count(*) DESC, l.category_id");
+        query.setParameter("personIds", personCategoryIds);
+        query.setParameter("photoId", photoId);
+        query.setParameter("firstId", photoId - NEARBY_PHOTOS);
+        query.setParameter("lastId", photoId + NEARBY_PHOTOS);
+        List<Integer> result = new ArrayList<>();
+        for (Object categoryId : query.getResultList())
+        {
+            result.add(((Number) categoryId).intValue());
+        }
+        return result;
     }
 
     /** Moves every face and rejection from one person onto another, for merging duplicate person categories. */

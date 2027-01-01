@@ -10,6 +10,7 @@ import com.stampysoft.gui.AbstractPanel;
 import com.stampysoft.gui.HiDpi;
 import com.stampysoft.photoGallery.*;
 import com.stampysoft.photoGallery.common.Resolution;
+import com.stampysoft.photoGallery.faces.DrawnBoxLookup;
 import com.stampysoft.photoGallery.faces.FaceNameCombo;
 import com.stampysoft.photoGallery.faces.PeopleService;
 import com.stampysoft.photoGallery.faces.PhotoFace;
@@ -19,6 +20,7 @@ import javax.imageio.ImageIO;
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.*;
+import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.util.TreeSet;
@@ -92,6 +94,18 @@ public class PhotoInfoPanel extends AbstractPanel
     /** Set when F2 had to switch the overlay on first: the selection is made once the boxes have been laid out. */
     private boolean _selectFaceWhenLoaded = false;
 
+    /** Where a drag that might be drawing a box started, in label coordinates, or null when there isn't one. */
+    private Point _dragStart = null;
+
+    /**
+     * The box being drawn, or the one waiting to be named, as fractions of the photo so that it survives the preview
+     * being resized. Null when there isn't one.
+     */
+    private Rectangle2D.Float _drawnBox = null;
+
+    /** True from when a box is finished until it's been named or abandoned, during which no other can be started. */
+    private boolean _namingDrawnBox = false;
+
     public PhotoInfoPanel()
     {
         addComponents();
@@ -139,7 +153,7 @@ public class PhotoInfoPanel extends AbstractPanel
         flagsPanel.add(_privateCheckBox);
         _showFacesCheckBox.setToolTipText("Outline detected faces on the preview. Click a face to name it, or " +
                 "right-click for the people already tagged on this photo. F2 starts stepping through the faces with " +
-                "the arrow keys, Enter opens the same menu, Escape stops.");
+                "the arrow keys, Enter opens the same menu, Escape stops. Drag a box around anybody who was missed to tag them.");
         flagsPanel.add(_showFacesCheckBox);
         flagsPanel.add(Box.createHorizontalStrut(12));
         _acceptFacesButton.setToolTipText("Confirms every proposed match on this photo at once - the amber names on " +
@@ -367,7 +381,7 @@ public class PhotoInfoPanel extends AbstractPanel
             public void mouseClicked(MouseEvent e)
             {
                 // Left-click goes straight to the name box; the popup trigger is handled below instead
-                if (e.getButton() != MouseEvent.BUTTON1 || e.isPopupTrigger())
+                if (e.getButton() != MouseEvent.BUTTON1 || e.isPopupTrigger() || _namingDrawnBox)
                 {
                     return;
                 }
@@ -385,6 +399,8 @@ public class PhotoInfoPanel extends AbstractPanel
             @Override
             public void mousePressed(MouseEvent e)
             {
+                _dragStart = e.getButton() == MouseEvent.BUTTON1 && !e.isPopupTrigger() && canDrawBoxAt(e.getPoint())
+                        ? e.getPoint() : null;
                 if (e.getButton() == MouseEvent.BUTTON1 && !e.isPopupTrigger() && findFaceAt(e.getPoint()) == null)
                 {
                     clearFaceSelection();
@@ -396,6 +412,11 @@ public class PhotoInfoPanel extends AbstractPanel
             @Override
             public void mouseReleased(MouseEvent e)
             {
+                if (_dragStart != null && e.getButton() == MouseEvent.BUTTON1)
+                {
+                    finishDrawingBox();
+                    return;
+                }
                 maybeShowFaceMenu(e);
             }
 
@@ -413,6 +434,24 @@ public class PhotoInfoPanel extends AbstractPanel
                     _photoLabel.requestFocusInWindow();
                     showFaceMenu(face, e.getX(), e.getY());
                 }
+                else if (canDrawBoxAt(e.getPoint()))
+                {
+                    JPopupMenu menu = new JPopupMenu();
+                    JMenuItem tagItem = new JMenuItem("Tag person here...");
+                    tagItem.setToolTipText("For somebody whose face wasn't detected. Dragging a box around them does the same.");
+                    tagItem.addActionListener(event -> tagPersonAt(e.getPoint()));
+                    menu.add(tagItem);
+                    menu.show(_photoLabel, e.getX(), e.getY());
+                }
+            }
+        });
+
+        _photoLabel.addMouseMotionListener(new MouseMotionAdapter()
+        {
+            @Override
+            public void mouseDragged(MouseEvent e)
+            {
+                drawBoxTo(e.getPoint());
             }
         });
 
@@ -463,6 +502,241 @@ public class PhotoInfoPanel extends AbstractPanel
             }
         }
         return null;
+    }
+
+    /** How far the mouse has to move, in logical pixels, before a press counts as drawing a box and not a click. */
+    private static final int BOX_DRAG_THRESHOLD = 6;
+
+    /** The smallest box worth looking in, in logical pixels on each side. */
+    private static final int MINIMUM_BOX_SIZE = 8;
+
+    /** The size of a box placed by right-clicking a photo with no faces to go by, as a fraction of its short edge. */
+    private static final float DEFAULT_BOX_FRACTION = 0.12f;
+
+    /** Whether a box can be started here: on the photo, not on the zoom over it, and not with one still unnamed. */
+    private boolean canDrawBoxAt(Point point)
+    {
+        Point origin = getImageOrigin();
+        if (origin == null || _displayedPhoto == null || _displayedPhoto.getPhotoId() == null || _namingDrawnBox)
+        {
+            return false;
+        }
+        FaceBox selected = findSelectedBox();
+        Rectangle zoom = selected == null ? null : getZoomBounds(selected);
+        if (zoom != null && zoom.contains(point))
+        {
+            return false;
+        }
+        Icon icon = _photoLabel.getIcon();
+        return new Rectangle(origin.x, origin.y, icon.getIconWidth(), icon.getIconHeight()).contains(point);
+    }
+
+    private void drawBoxTo(Point point)
+    {
+        if (_dragStart == null || _drawnBox == null && _dragStart.distance(point) < BOX_DRAG_THRESHOLD)
+        {
+            return;
+        }
+        Rectangle box = new Rectangle(_dragStart);
+        box.add(point);
+        _drawnBox = toPhotoFractions(box);
+        _photoLabel.repaint();
+    }
+
+    /** Turns a rectangle in the label into fractions of the photo, cut off at its edges. Null if there's no photo. */
+    private Rectangle2D.Float toPhotoFractions(Rectangle box)
+    {
+        Point origin = getImageOrigin();
+        if (origin == null)
+        {
+            return null;
+        }
+        float width = _photoLabel.getIcon().getIconWidth();
+        float height = _photoLabel.getIcon().getIconHeight();
+        float left = Math.max(0, Math.min((box.x - origin.x) / width, 1));
+        float top = Math.max(0, Math.min((box.y - origin.y) / height, 1));
+        float right = Math.max(0, Math.min((box.x + box.width - origin.x) / width, 1));
+        float bottom = Math.max(0, Math.min((box.y + box.height - origin.y) / height, 1));
+        return new Rectangle2D.Float(left, top, right - left, bottom - top);
+    }
+
+    private void finishDrawingBox()
+    {
+        _dragStart = null;
+        Icon icon = _photoLabel.getIcon();
+        if (_drawnBox == null || icon == null)
+        {
+            _drawnBox = null;
+            return;
+        }
+        if (_drawnBox.width * icon.getIconWidth() < MINIMUM_BOX_SIZE || _drawnBox.height * icon.getIconHeight() < MINIMUM_BOX_SIZE)
+        {
+            clearDrawnBox();
+            return;
+        }
+        lookInDrawnBox();
+    }
+
+    /** The same as drawing a box, with one the size of the other faces in the photo placed around a point. */
+    private void tagPersonAt(Point point)
+    {
+        // Asked again because the photo can have changed while the menu was up
+        if (!canDrawBoxAt(point))
+        {
+            return;
+        }
+        Icon icon = _photoLabel.getIcon();
+        int width = Math.round(Math.min(icon.getIconWidth(), icon.getIconHeight()) * DEFAULT_BOX_FRACTION);
+        int height = width;
+        if (!_faceBoxes.isEmpty())
+        {
+            java.util.List<Rectangle> sizes = new java.util.ArrayList<>();
+            for (FaceBox box : _faceBoxes)
+            {
+                sizes.add(box.bounds());
+            }
+            sizes.sort(java.util.Comparator.comparingInt(bounds -> bounds.width * bounds.height));
+            Rectangle median = sizes.get(sizes.size() / 2);
+            width = Math.max(MINIMUM_BOX_SIZE, median.width);
+            height = Math.max(MINIMUM_BOX_SIZE, median.height);
+        }
+        _drawnBox = toPhotoFractions(new Rectangle(point.x - width / 2, point.y - height / 2, width, height));
+        lookInDrawnBox();
+    }
+
+    private void clearDrawnBox()
+    {
+        _drawnBox = null;
+        _dragStart = null;
+        _namingDrawnBox = false;
+        _photoLabel.repaint();
+    }
+
+    /**
+     * Looks for a face in the box just drawn, in the background because it reads the full-size original, and then
+     * asks who it is. Moving to another photo in the meantime abandons it.
+     */
+    private void lookInDrawnBox()
+    {
+        PeopleService peopleService = AdminFrame.getFrame().getPeopleService();
+        String missing = peopleService.describeMissingConfiguration();
+        if (missing != null)
+        {
+            clearDrawnBox();
+            JOptionPane.showMessageDialog(this, missing, "People category not configured", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        final Photo photo = _displayedPhoto;
+        final Rectangle2D.Float box = _drawnBox;
+        _namingDrawnBox = true;
+        _photoLabel.repaint();
+        Thread thread = new Thread(() -> {
+            DrawnBoxLookup.Result result = null;
+            RuntimeException failure = null;
+            try
+            {
+                result = new DrawnBoxLookup(AdminFrame.getFrame().getFaceOperations(), peopleService)
+                        .look(photo, box.x, box.y, box.width, box.height);
+            }
+            catch (RuntimeException e)
+            {
+                failure = e;
+            }
+            final DrawnBoxLookup.Result found = result;
+            final RuntimeException failed = failure;
+            SwingUtilities.invokeLater(() -> {
+                // By identity: a different box means the photo changed and another was drawn since
+                if (_drawnBox != box)
+                {
+                    return;
+                }
+                if (failed != null)
+                {
+                    clearDrawnBox();
+                    handleException(failed);
+                    return;
+                }
+                nameDrawnBox(photo, box, found);
+            });
+        }, "Drawn box lookup");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void nameDrawnBox(Photo photo, Rectangle2D.Float box, DrawnBoxLookup.Result result)
+    {
+        if (result.existing() != null)
+        {
+            clearDrawnBox();
+            selectFace(result.existing());
+            assignFace(result.existing());
+            return;
+        }
+
+        PeopleService peopleService = AdminFrame.getFrame().getPeopleService();
+        try
+        {
+            if ((result.face() == null || !result.face().isClear())
+                    && !AdminFrame.getFrame().getFaceOperations().isEmbeddingOptional())
+            {
+                JOptionPane.showMessageDialog(this, "There's no clear face in that box, and this database can't store " +
+                                "one without.\nRun src/main/resources/sql/faces-schema.sql against it, then try again.",
+                        "Database needs updating", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            if (result.face() != null)
+            {
+                // Shows what was found, which is also what will be saved
+                _drawnBox = new Rectangle2D.Float(result.face().x(), result.face().y(), result.face().w(), result.face().h());
+                _photoLabel.repaint();
+            }
+            FaceNameCombo combo = new FaceNameCombo(result.people());
+            if (result.bestMatch() != null)
+            {
+                combo.setTypedName(result.bestMatch().getDescription());
+            }
+            String name = combo.showDialog(this, "Tag person", describeDrawnBox(result));
+            Category person = name == null ? null : FaceNameCombo.resolvePerson(name, peopleService, this);
+            if (person == null || !photo.equals(_displayedPhoto))
+            {
+                return;
+            }
+
+            // Flushed first for the same reason as in assignFaceTo
+            saveCurrentPhoto();
+            PhotoFace saved = peopleService.addDrawnFace(photo.getPhotoId(), box.x, box.y, box.width, box.height,
+                    result.face(), person);
+            keepPhotoInStepWithTags(photo, java.util.List.of(person));
+            selectFace(saved);
+            _zoomDismissed = true;
+            // Otherwise there'd be nothing to show that it worked
+            _showFacesCheckBox.setSelected(true);
+            AdminModel.getModel().fireCategoryChanged(person);
+            refreshAfterFaceChange();
+        }
+        catch (RuntimeException e)
+        {
+            handleException(e);
+        }
+        finally
+        {
+            clearDrawnBox();
+        }
+    }
+
+    private static String describeDrawnBox(DrawnBoxLookup.Result result)
+    {
+        if (result.face() == null)
+        {
+            return "No face found here, so this won't affect matching. Who is it?";
+        }
+        String guess = result.bestMatch() == null ? ""
+                : String.format(" Best guess: %s (%.2f).", result.bestMatch().getDescription(), result.bestScore());
+        return result.face().isClear()
+                ? "Found a clear face." + guess + " Who is it?"
+                : "Found an unclear face, so this won't affect matching." + guess + " Who is it?";
     }
 
     /**
@@ -869,6 +1143,7 @@ public class PhotoInfoPanel extends AbstractPanel
             // resize, or after a face was named - keeps the selection, which is re-resolved once the boxes are back.
             _selectedFaceId = null;
             _zoomDismissed = false;
+            clearDrawnBox();
         }
         _displayedPhoto = photo;
         _faceBoxes = java.util.List.of();
@@ -1104,7 +1379,10 @@ public class PhotoInfoPanel extends AbstractPanel
     {
         Rectangle bounds = box.bounds();
         // In logical units, so this is 3 device pixels of crisp line on a retina screen rather than 2 fat ones
-        graphics.setStroke(new BasicStroke(1.5f));
+        // Dashed when there's no usable face in it, so it was drawn by hand and plays no part in matching
+        graphics.setStroke(box.face().isRecognisable()
+                ? new BasicStroke(1.5f)
+                : new BasicStroke(1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10f, new float[]{5f, 4f}, 0f));
         graphics.setColor(faceColor(box.face()));
         graphics.drawRect(bounds.x, bounds.y, bounds.width, bounds.height);
     }
@@ -1442,6 +1720,21 @@ public class PhotoInfoPanel extends AbstractPanel
         JPopupMenu menu = new JPopupMenu();
         Category current = face.getPersonCategory();
 
+        if (!face.isRecognisable())
+        {
+            // Rejecting and ignoring are instructions to the matcher, which never looks at these
+            JMenuItem deleteItem = new JMenuItem("Delete this box");
+            deleteItem.setToolTipText("Removes the box. The photo stays tagged; take the category off as well if that's wrong.");
+            deleteItem.addActionListener(e -> {
+                AdminFrame.getFrame().getFaceOperations().deleteBox(face.getFaceId());
+                refreshAfterFaceChange();
+            });
+            menu.add(deleteItem);
+            menu.addSeparator();
+            addNamingItems(menu, face);
+            return menu;
+        }
+
         if (current != null && !face.isConfirmed())
         {
             JMenuItem confirmItem = new JMenuItem("Yes, this is " + current.getDescription());
@@ -1473,7 +1766,12 @@ public class PhotoInfoPanel extends AbstractPanel
         {
             menu.addSeparator();
         }
+        addNamingItems(menu, face);
+        return menu;
+    }
 
+    private void addNamingItems(JPopupMenu menu, PhotoFace face)
+    {
         for (Category candidate : getTaggedPeopleWithoutAFace(face))
         {
             JMenuItem item = new JMenuItem("This is " + candidate.getDescription());
@@ -1485,7 +1783,6 @@ public class PhotoInfoPanel extends AbstractPanel
         JMenuItem otherItem = new JMenuItem("This is someone else...");
         otherItem.addActionListener(e -> assignFace(face));
         menu.add(otherItem);
-        return menu;
     }
 
     /**
@@ -1603,13 +1900,48 @@ public class PhotoInfoPanel extends AbstractPanel
         {
             super.paintComponent(g);
 
-            FaceBox box = findSelectedBox();
             Point origin = getImageOrigin();
-            if (box == null || origin == null)
+            if (origin == null)
             {
                 return;
             }
+            FaceBox box = findSelectedBox();
+            if (box != null)
+            {
+                paintSelection(g, box, origin);
+            }
+            if (_drawnBox != null)
+            {
+                paintDrawnBox(g, origin);
+            }
+        }
 
+        private void paintDrawnBox(Graphics g, Point origin)
+        {
+            Graphics2D graphics = (Graphics2D) g.create();
+            try
+            {
+                Rectangle bounds = new Rectangle(
+                        origin.x + Math.round(_drawnBox.x * getIcon().getIconWidth()),
+                        origin.y + Math.round(_drawnBox.y * getIcon().getIconHeight()),
+                        Math.round(_drawnBox.width * getIcon().getIconWidth()),
+                        Math.round(_drawnBox.height * getIcon().getIconHeight()));
+                // Dark underneath, light on top, as for the selection ring
+                graphics.setStroke(new BasicStroke(3f));
+                graphics.setColor(new Color(0, 0, 0, 130));
+                graphics.draw(bounds);
+                graphics.setStroke(new BasicStroke(1.5f));
+                graphics.setColor(Color.WHITE);
+                graphics.draw(bounds);
+            }
+            finally
+            {
+                graphics.dispose();
+            }
+        }
+
+        private void paintSelection(Graphics g, FaceBox box, Point origin)
+        {
             Graphics2D graphics = (Graphics2D) g.create();
             try
             {

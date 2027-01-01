@@ -3,7 +3,9 @@ package com.stampysoft.photoGallery.faces;
 import com.stampysoft.util.Configuration;
 import org.bytedeco.javacpp.indexer.FloatIndexer;
 import org.bytedeco.opencv.global.opencv_imgcodecs;
+import org.bytedeco.opencv.global.opencv_imgproc;
 import org.bytedeco.opencv.opencv_core.Mat;
+import org.bytedeco.opencv.opencv_core.Rect;
 import org.bytedeco.opencv.opencv_core.Size;
 import org.bytedeco.opencv.opencv_objdetect.FaceDetectorYN;
 import org.bytedeco.opencv.opencv_objdetect.FaceRecognizerSF;
@@ -43,6 +45,23 @@ public class FaceEncoder implements AutoCloseable
 
     /** YuNet's detection confidence floor. Lower finds more faces in group shots at the cost of more junk. */
     private static final float SCORE_THRESHOLD = 0.7f;
+
+    /**
+     * The floor when looking inside a box somebody has drawn. Lower, because a human has already said there's a
+     * person there; anything under {@link #SCORE_THRESHOLD} is only used to guess a name, never to learn from. Not
+     * lower still, because at 0.3 a tenth of boxes drawn on nothing in particular came back with a face in them.
+     */
+    private static final float REGION_SCORE_THRESHOLD = 0.5f;
+
+    /** How much of the photo around a drawn box to include, as a fraction of the box. YuNet needs the context. */
+    private static final float REGION_PADDING = 0.75f;
+
+    /** Sizes to scale a drawn box to, in pixels on its long edge. YuNet misses faces that are too big or small. */
+    private static final int[] REGION_SIZES = {120, 240, 480};
+
+    /** The least of a drawn box a face has to fill, so that a stranger in the background isn't taken for its subject. */
+    private static final float REGION_MINIMUM_FILL = 0.2f;
+
     private static final float NMS_THRESHOLD = 0.3f;
     private static final int TOP_K = 5000;
 
@@ -170,6 +189,113 @@ public class FaceEncoder implements AutoCloseable
     }
 
     /**
+     * Looks for the face in one region of an image, trying harder than {@link #encode} does: at several sizes, and
+     * accepting a much lower score. The region and the result are both normalized 0..1 against the whole image.
+     *
+     * @return the best face centred in the region, or null if there isn't one. Check {@link DetectedFace#isClear()}
+     * before keeping its embedding.
+     */
+    public DetectedFace encodeRegion(File imageFile, float x, float y, float w, float h)
+    {
+        // Without the orientation flag OpenCV rotates by the EXIF tag, which nothing else here does, and the region
+        // would be looked up in the wrong place
+        try (Mat image = opencv_imgcodecs.imread(imageFile.getAbsolutePath(),
+                opencv_imgcodecs.IMREAD_COLOR | opencv_imgcodecs.IMREAD_IGNORE_ORIENTATION))
+        {
+            if (image.empty())
+            {
+                throw new FaceDetectionException("Unable to read " + imageFile.getAbsolutePath());
+            }
+            int imageWidth = image.cols();
+            int imageHeight = image.rows();
+            int left = clamp(Math.round((x - w * REGION_PADDING) * imageWidth), 0, imageWidth - 1);
+            int top = clamp(Math.round((y - h * REGION_PADDING) * imageHeight), 0, imageHeight - 1);
+            int right = clamp(Math.round((x + w * (1 + REGION_PADDING)) * imageWidth), left + 1, imageWidth);
+            int bottom = clamp(Math.round((y + h * (1 + REGION_PADDING)) * imageHeight), top + 1, imageHeight);
+
+            DetectedFace best = null;
+            _detector.setScoreThreshold(REGION_SCORE_THRESHOLD);
+            try (Rect bounds = new Rect(left, top, right - left, bottom - top);
+                 Mat crop = new Mat(image, bounds))
+            {
+                float boxSize = Math.max(w * imageWidth, h * imageHeight);
+                for (int size : REGION_SIZES)
+                {
+                    DetectedFace face = detectInCrop(crop, size / boxSize, left, top, imageWidth, imageHeight, x, y, w, h);
+                    if (face != null && (best == null || face.detectScore() > best.detectScore()))
+                    {
+                        best = face;
+                    }
+                }
+            }
+            finally
+            {
+                _detector.setScoreThreshold(SCORE_THRESHOLD);
+            }
+            return best;
+        }
+    }
+
+    /** One pass of {@link #encodeRegion} at one scale. */
+    private DetectedFace detectInCrop(Mat crop, float scale, int left, int top, int imageWidth, int imageHeight,
+                                      float x, float y, float w, float h)
+    {
+        int width = Math.max(1, Math.round(crop.cols() * scale));
+        int height = Math.max(1, Math.round(crop.rows() * scale));
+        try (Mat scaled = new Mat();
+             Mat detections = new Mat();
+             Size size = new Size(width, height))
+        {
+            opencv_imgproc.resize(crop, scaled, size, 0, 0,
+                    scale < 1 ? opencv_imgproc.INTER_AREA : opencv_imgproc.INTER_CUBIC);
+            _detector.setInputSize(size);
+            _detector.detect(scaled, detections);
+            if (detections.empty() || detections.rows() == 0)
+            {
+                return null;
+            }
+
+            float toImageX = (float) crop.cols() / width;
+            float toImageY = (float) crop.rows() / height;
+            DetectedFace best = null;
+            int bestRow = -1;
+            try (FloatIndexer indexer = detections.createIndexer())
+            {
+                for (int row = 0; row < detections.rows(); row++)
+                {
+                    float faceX = (left + indexer.get(row, 0) * toImageX) / imageWidth;
+                    float faceY = (top + indexer.get(row, 1) * toImageY) / imageHeight;
+                    float faceW = indexer.get(row, 2) * toImageX / imageWidth;
+                    float faceH = indexer.get(row, 3) * toImageY / imageHeight;
+                    float score = indexer.get(row, detections.cols() - 1);
+
+                    float centreX = faceX + faceW / 2;
+                    float centreY = faceY + faceH / 2;
+                    boolean centred = centreX >= x && centreX <= x + w && centreY >= y && centreY <= y + h;
+                    if (centred && faceW * faceH >= REGION_MINIMUM_FILL * w * h
+                            && (best == null || score > best.detectScore()))
+                    {
+                        best = new DetectedFace(faceX, faceY, faceW, faceH, score, null);
+                        bestRow = row;
+                    }
+                }
+            }
+            if (best == null)
+            {
+                return null;
+            }
+            float[] embedding = extractEmbedding(scaled, detections, bestRow);
+            return embedding == null ? null
+                    : new DetectedFace(best.x(), best.y(), best.w(), best.h(), best.detectScore(), embedding);
+        }
+    }
+
+    private static int clamp(int value, int minimum, int maximum)
+    {
+        return Math.max(minimum, Math.min(value, maximum));
+    }
+
+    /**
      * Aligns and crops the one face in the given detection row, then runs it through SFace. Returns null if the
      * feature came back the wrong shape, which shouldn't happen but isn't worth aborting a whole scan over.
      */
@@ -244,6 +370,11 @@ public class FaceEncoder implements AutoCloseable
     /** One detected face: bounding box normalized 0..1 against the image, plus its unit-length embedding. */
     public record DetectedFace(float x, float y, float w, float h, float detectScore, float[] embedding)
     {
+        /** Whether a scan would have accepted this face, which is also the bar for other faces being matched to it. */
+        public boolean isClear()
+        {
+            return detectScore >= SCORE_THRESHOLD;
+        }
     }
 
     /** Thrown when the models aren't configured or aren't where they're supposed to be. */

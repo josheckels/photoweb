@@ -39,10 +39,14 @@ public class PhotoFace
     @Column(name = "detect_score")
     private Float detectScore;
 
-    /** L2-normalized SFace feature, so that cosine similarity and inner product agree. */
+    /**
+     * L2-normalized SFace feature, so that cosine similarity and inner product agree. Null on a box drawn by hand
+     * around somebody whose face isn't clear enough to recognise, which keeps it out of matching: see
+     * {@link #isRecognisable()}.
+     */
     @JdbcTypeCode(SqlTypes.VECTOR)
     @Array(length = FaceEncoder.EMBEDDING_LENGTH)
-    @Column(name = "embedding", nullable = false)
+    @Column(name = "embedding")
     private float[] embedding;
 
     /** Which models produced this embedding, so a future model swap only means re-running the backfill. */
@@ -158,6 +162,15 @@ public class PhotoFace
     public void setEmbedding(float[] embedding)
     {
         this.embedding = embedding;
+    }
+
+    /**
+     * False for a hand-drawn box with no usable face in it - the back of a head, a blurred profile. It records where
+     * somebody is, and is never compared with anything.
+     */
+    public boolean isRecognisable()
+    {
+        return embedding != null;
     }
 
     public String getModelVersion()

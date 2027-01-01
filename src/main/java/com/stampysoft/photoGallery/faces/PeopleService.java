@@ -264,6 +264,33 @@ public class PeopleService
         assignFaces(List.of(face), person);
     }
 
+    /**
+     * Records a box somebody drew around this person, confirmed from the start, and tags the photo.
+     * <p>
+     * The embedding is kept only when the face is as clear as one a scan would have accepted. Anything less - a weak
+     * detection, or none - is stored without one, so that a blurred profile or the back of a head can never be what
+     * another face is matched to.
+     *
+     * @param face the face found in the box, whose tighter bounds are used in place of the drawn ones, or null
+     */
+    @Transactional
+    public PhotoFace addDrawnFace(int photoId, float x, float y, float w, float h, FaceEncoder.DetectedFace face,
+                                  Category person)
+    {
+        PhotoFace drawn = new PhotoFace();
+        drawn.setPhoto(entityManager.find(Photo.class, photoId));
+        drawn.setX(face == null ? x : face.x());
+        drawn.setY(face == null ? y : face.y());
+        drawn.setW(face == null ? w : face.w());
+        drawn.setH(face == null ? h : face.h());
+        drawn.setDetectScore(face == null ? null : face.detectScore());
+        drawn.setEmbedding(face != null && face.isClear() ? face.embedding() : null);
+        drawn.setModelVersion(FaceEncoder.MODEL_VERSION);
+        entityManager.persist(drawn);
+        assignFaces(List.of(drawn), person);
+        return drawn;
+    }
+
     /** Confirms a batch of faces as one person, tagging each photo once. */
     @Transactional
     public int assignFaces(Collection<PhotoFace> faces, Category person)
@@ -279,6 +306,7 @@ public class PeopleService
         }
 
         Set<Integer> taggedPhotoIds = new LinkedHashSet<>();
+        Integer coverPhotoId = null;
         int count = 0;
         for (PhotoFace face : faces)
         {
@@ -296,6 +324,10 @@ public class PeopleService
             count++;
 
             Photo photo = managed.getPhoto();
+            if (photo != null && coverPhotoId == null && managed.isRecognisable())
+            {
+                coverPhotoId = photo.getPhotoId();
+            }
             if (photo != null && taggedPhotoIds.add(photo.getPhotoId()))
             {
                 // updatePhotoCategories rather than addCategoryToPhoto in a loop: it works on one freshly merged
@@ -304,10 +336,11 @@ public class PeopleService
             }
         }
 
-        // A cheap nicety: a person category with no cover photo gets one from the first face confirmed for them.
-        if (managedPerson.getDefaultPhoto() == null && !taggedPhotoIds.isEmpty())
+        // A cheap nicety: a person category with no cover photo gets one from the first face confirmed for them. Not
+        // from a box without a face, or the cover could be the back of their head.
+        if (managedPerson.getDefaultPhoto() == null && coverPhotoId != null)
         {
-            Photo firstPhoto = entityManager.find(Photo.class, taggedPhotoIds.iterator().next());
+            Photo firstPhoto = entityManager.find(Photo.class, coverPhotoId);
             if (firstPhoto != null)
             {
                 managedPerson.setDefaultPhoto(firstPhoto);

@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS photo_face (
   -- variant detection happened to run against.
   x REAL, y REAL, w REAL, h REAL,
   detect_score       REAL,
-  embedding          vector(128) NOT NULL,
+  -- Null for a box drawn by hand around somebody whose face can't be recognised: it says where they are, and with
+  -- nothing to compare it can never influence matching.
+  embedding          vector(128),
   model_version      TEXT NOT NULL,  -- makes a future model swap tractable
   person_category_id INT  REFERENCES category(category_id) ON DELETE SET NULL,
   confirmed          BOOLEAN NOT NULL DEFAULT FALSE,
@@ -32,6 +34,8 @@ CREATE TABLE IF NOT EXISTS photo_face (
 
 -- Separately, for databases created before the column existed.
 ALTER TABLE photo_face ADD COLUMN IF NOT EXISTS ignored BOOLEAN NOT NULL DEFAULT FALSE;
+-- Likewise, for databases created when every face had to have an embedding. Does nothing if it's already nullable.
+ALTER TABLE photo_face ALTER COLUMN embedding DROP NOT NULL;
 
 CREATE INDEX IF NOT EXISTS photo_face_photo_id_idx ON photo_face (photo_id);
 CREATE INDEX IF NOT EXISTS photo_face_person_category_id_idx ON photo_face (person_category_id) WHERE person_category_id IS NOT NULL;

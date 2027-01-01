@@ -41,6 +41,12 @@ public class FaceImages
         return toFile(photo.getOriginalDimensions());
     }
 
+    /** The full-size original, or null if it has no location on disk. */
+    public static File getOriginalFile(Photo photo)
+    {
+        return toFile(photo.getOriginalDimensions());
+    }
+
     private static File toFile(Resolution resolution)
     {
         String uri = resolution.getURI();

@@ -445,6 +445,27 @@ Available wherever a face is on screen: *This is nobody* on the review-queue and
 context menus (Shift+Delete in the review queue), *Nobody* to dismiss a whole cluster in one
 click, and the same item on the photo preview's face menu.
 
+### People detection missed
+
+Drag a box on the photo preview, or right-click → *Tag person here…*, for anybody with no outline.
+`DrawnBoxLookup` crops around the box from the **original**, runs YuNet at three scales with a lower
+floor (0.5), and asks for a name with the likeliest people first: the best match, people tagged here
+with no face yet, then people tagged on neighbouring photos. Nothing is written until a name is chosen.
+
+| In the box | Guesses a name | Stored embedding |
+|---|---|---|
+| Clear face (≥ 0.7, the scan's own bar) | yes | yes, so others can be matched to it |
+| Unclear face | yes | **null** |
+| No face | no | **null** |
+
+Null rather than a flag, because there's then nothing that a forgotten `WHERE` clause could match
+against. A box with no embedding still counts as somebody being in the photo: it takes the person off
+"Tagged, no face", and it stops solo seeding from giving their name to the only detected face. It
+draws dashed, has *Delete this box* in place of rejecting or ignoring, and survives a full re-scan. A
+clear hand-drawn face is an ordinary confirmed face afterwards, so *Delete everything* does remove it.
+
+Databases created before this need `faces-schema.sql` run again, to make `embedding` nullable.
+
 ---
 
 ## Rules and invariants

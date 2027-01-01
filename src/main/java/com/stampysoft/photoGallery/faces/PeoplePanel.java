@@ -477,7 +477,8 @@ public class PeoplePanel extends JPanel
                 "Keep confirmed faces: keeps the matches you've confirmed and the faces you've marked as\n" +
                 "nobody, and re-detects the rest.\n" +
                 "Delete everything: also throws away confirmed faces, rejections and ignored faces. Do this after\n" +
-                "swapping the embedding model, since embeddings from two models can't be compared.\n\n" +
+                "swapping the embedding model, since embeddings from two models can't be compared.\n" +
+                "Boxes you drew where there was no clear face are kept.\n\n" +
                 "Photo tags are never removed either way.",
                 "Re-scan everything", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[2]);
         if (answer != 0 && answer != 1)

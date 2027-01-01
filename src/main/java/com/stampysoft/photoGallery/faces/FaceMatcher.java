@@ -235,7 +235,8 @@ public class FaceMatcher
             }
             if (face.getPersonCategory() == null)
             {
-                if (onlyTheseFaceIds == null || onlyTheseFaceIds.contains(face.getFaceId()))
+                // A hand-drawn box loses its person if their category is deleted, and there's nothing to match it by
+                if (face.isRecognisable() && (onlyTheseFaceIds == null || onlyTheseFaceIds.contains(face.getFaceId())))
                 {
                     unassigned.add(face);
                 }
