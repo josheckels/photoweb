@@ -110,10 +110,43 @@ much as SigV4 allows:
 - **A given object's URL is reused for 3 days**, so every visitor in that stretch gets a byte-identical
   URL and S3's own caching works normally. Shorter than the signature lifetime on purpose: a URL handed
   out just before a rotation still has four days left on it, so nothing expires mid-page.
-- The 302 carries `Cache-Control: private, max-age=<seconds until this URL rotates>`, so a returning
-  visitor inside the window skips the app entirely.
-- The image itself keeps `Cache-Control: public, max-age=31536000, immutable` on the S3 object.
-  Filenames are content-addressed by id and size and are never rewritten, so that is honest.
+- The 302 carries `Cache-Control: private, max-age=<seconds until this URL rotates, capped at an hour>`,
+  so a returning visitor inside the window skips the app entirely. The cap is there because the redirect
+  is the only half of this that can be corrected after the fact — the signed URL it names is already in
+  browser caches and nothing we do reaches it — so it is where the blast radius of a bad one gets set. A
+  browser that has poisoned its entry for one image is stuck with it until the URL rotates, because a new
+  signature is a new cache key and the only thing that forces an unconditional fetch. At the URL's full
+  three days that is three days of a broken thumbnail; an hour bounds it at an hour.
+- The image itself carries `Cache-Control: public, max-age=31536000, immutable` on the S3 object, set by
+  `S3Uploader` at upload. Resized filenames are content-addressed by id and size and are never rewritten,
+  so that is honest.
+
+  It is also load-bearing rather than an optimisation. With no `Cache-Control` at all — which is how the
+  first year of these uploads went out — a browser falls back to heuristic freshness of roughly a tenth
+  of the object's age, so a photo imported a fortnight ago goes stale after a day and every thumbnail on
+  the site revalidates against S3 about daily, forever. Safari can lose an image on such a revalidation:
+  it sends the conditional request, takes the `304` and then renders the broken-image placeholder, and
+  with the redirect cached in front of it that stuck for days across every page. `immutable` removes the
+  revalidation and with it the failure mode. Objects uploaded before this need a backfill — see below.
+- **Originals are the exception**, and get `public, max-age=86400` with no `immutable`. Unlike a resized
+  image an original *is* rewritten: `PhotoAdderThread` copies over the previous file so a corrected
+  re-export wins, and the S3 key is the source filename, so the new bytes land on the old key. A year
+  would mean a re-export nobody ever sees. They are fetched one at a time by someone who asked for the
+  full size rather than fifty at a time in a grid, so the revalidation left in place is small.
+
+### Backfilling the header
+
+`Cache-Control` is stored with the object, so setting it at upload only helps photos imported since.
+Everything already in the buckets needs a copy-onto-itself:
+
+```bash
+aws s3 cp s3://resized.jeckels.com/ s3://resized.jeckels.com/ --recursive \
+    --metadata-directive REPLACE --content-type image/jpeg \
+    --cache-control 'public, max-age=31536000, immutable'
+```
+
+Note `--content-type` is required alongside `REPLACE`: the directive replaces *all* metadata, so leaving
+it out strips the type and every image comes back as `binary/octet-stream`. Try it on one key first.
 
 Reuse is a memo table keyed on the bucket and key, not a snapped signing clock — the AWS SDK signs
 with its own clock and does not offer a clean way to lie to it. The consequence is that a restart
