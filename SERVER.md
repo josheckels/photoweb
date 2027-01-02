@@ -259,7 +259,9 @@ box paged for the better part of an hour before the global OOM killer acted, and
 everything else. So the unit now carries:
 
 - `JAVA_OPTS`, capping the memory `-Xmx` doesn't cover: metaspace, the JIT code cache, thread stacks,
-  and (via `MALLOC_ARENA_MAX=2`) glibc's per-thread malloc arenas.
+  and (via `MALLOC_ARENA_MAX=2`) glibc's per-thread malloc arenas. `TrimNativeHeapInterval` gives freed
+  malloc memory back to the kernel every five minutes.
+- `JAVA_HEAP=140m`, down from the 180m above. Only about 35MB of the heap is live data.
 - `MemoryHigh`/`MemoryMax` from `SERVICE_MEMORY_HIGH`/`SERVICE_MEMORY_MAX`, so a JVM that outgrows
   its budget is killed by its own cgroup and restarted by `Restart=on-failure` in seconds, instead of
   dragging the whole box into swap. Sized for the 1GB bundle; raise them with the bundle.
